@@ -28,6 +28,7 @@ model Profile {
   cvFormat String   @default("")
   skills   String[] @default([])
   settings Json     @default("{}")
+  mcpSecret String  @default("")
   updatedAt DateTime @updatedAt
 }
 

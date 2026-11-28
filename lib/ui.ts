@@ -102,6 +102,7 @@ export function toProfileUI(p: Profile): ProfileUI {
     cvFormat: p.cvFormat ?? "",
     skills: Array.isArray(p.skills) ? p.skills : [],
     settings: parseHuntSettings(p.settings),
+    mcpSecret: p.mcpSecret ?? "",
   };
 }
 

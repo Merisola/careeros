@@ -33,6 +33,7 @@ export type ProfileUI = {
   cvFormat: string;
   skills: string[];
   settings: HuntSettings;
+  mcpSecret: string;
 };
 
 export type KitBullet = { text: string; src?: number };

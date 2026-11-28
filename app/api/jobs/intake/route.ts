@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { clientIp, requireApiAuth } from "@/lib/auth";
 import { extractJob } from "@/lib/extract";
 import { readJsonBody } from "@/lib/http";
-import { createJobDetailed } from "@/lib/jobs";
+import { createJobDetailed, fetchJobPage } from "@/lib/jobs";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 const cors = {
@@ -49,27 +49,44 @@ export async function POST(req: NextRequest) {
   }
 
   const body = parsed.data as Record<string, unknown>;
+  const url = typeof body.url === "string" ? body.url.trim() : "";
   const innerText = typeof body.innerText === "string" ? body.innerText : "";
   const html = typeof body.html === "string" ? body.html : "";
   const jsonLd = body.jsonLd;
-  if (!innerText.trim() && !html.trim() && jsonLd === undefined) {
-    return json({ error: "innerText, html, or jsonLd is required" }, 400);
+  const hasText = !!innerText.trim() || !!html.trim() || jsonLd !== undefined;
+
+  if (!hasText && !url) {
+    return json({ error: "innerText, html, jsonLd, or url is required" }, 400);
   }
 
   let extraction;
   try {
-    extraction = await extractJob({
-      url: typeof body.url === "string" ? body.url : "",
-      title: typeof body.title === "string" ? body.title : "",
-      innerText,
-      html,
-      jsonLd,
-      role: typeof body.role === "string" ? body.role : "",
-      company: typeof body.company === "string" ? body.company : "",
-      workMode: typeof body.workMode === "string" ? body.workMode : "",
-      salary: typeof body.salary === "string" ? body.salary : "",
-      contact: typeof body.contact === "string" ? body.contact : "",
-    });
+    if (hasText) {
+      extraction = await extractJob({
+        url,
+        title: typeof body.title === "string" ? body.title : "",
+        innerText,
+        html,
+        jsonLd,
+        role: typeof body.role === "string" ? body.role : "",
+        company: typeof body.company === "string" ? body.company : "",
+        workMode: typeof body.workMode === "string" ? body.workMode : "",
+        salary: typeof body.salary === "string" ? body.salary : "",
+        contact: typeof body.contact === "string" ? body.contact : "",
+      });
+    } else {
+      // URL-only: read the page server-side (reader fallback included).
+      const page = await fetchJobPage(url);
+      if (!page) {
+        return json({ error: "Could not read that page. Paste the job description instead." }, 422);
+      }
+      extraction = page.extraction;
+      if (typeof body.role === "string" && body.role.trim()) extraction.title = body.role.trim();
+      if (typeof body.company === "string" && body.company.trim()) extraction.company = body.company.trim();
+      if (typeof body.workMode === "string" && body.workMode.trim()) extraction.workMode = body.workMode;
+      if (typeof body.salary === "string") extraction.salary = body.salary;
+      if (typeof body.contact === "string") extraction.contact = body.contact;
+    }
   } catch {
     return json({ error: "Could not parse the captured page" }, 422);
   }

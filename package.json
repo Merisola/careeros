@@ -8,13 +8,20 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",
-    "db:push": "prisma db push"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:push": "prisma db push",
+    "db:prepush": "tsx scripts/prepush-dedupe.ts",
+    "fixtures:capture": "tsx scripts/capture-fixtures.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
     "next": "^14.2.25",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "undici": "^6.19.8",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^20",
@@ -23,6 +30,8 @@
     "postcss": "^8.5.33",
     "prisma": "^5.22.0",
     "tailwindcss": "^3.3.2",
-    "typescript": "^5"
+    "tsx": "^4.19.2",
+    "typescript": "^5",
+    "vitest": "^2.1.8"
   }
 }

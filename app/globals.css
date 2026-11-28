@@ -38,6 +38,48 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
+/* Career Brain drawers and overlays */
+@keyframes drawer-in {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.drawer-panel {
+  animation: drawer-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.overlay-fade {
+  animation: fade-in 0.18s ease-out;
+}
+
+/* Density and motion preferences are stored in localStorage by Settings. */
+.compact-ui {
+  font-size: 13px;
+}
+.compact-ui .card-pad {
+  padding: 0.9rem;
+}
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
 /* Subtle pulse for active MCP indicator */
 @keyframes pulse-ring {
   0% {

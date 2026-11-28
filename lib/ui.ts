@@ -1,5 +1,9 @@
-import type { Job, Kit, Profile } from "@prisma/client";
+import type { ApiToken, Job, Kit, Profile } from "@prisma/client";
+import { addisDaysBetween } from "./dates";
+import { evaluateFit } from "./fit";
+import { parseHuntSettings } from "./settings";
 import type {
+  ApiTokenUI,
   ExperienceBlock,
   JobUI,
   KitCv,
@@ -94,6 +98,22 @@ export function toProfileUI(p: Profile): ProfileUI {
     targetCompensation: p.targetCompensation,
     portfolioLinks: normalizePortfolio(p.portfolioLinks),
     experienceBlocks: normalizeBlocks(p.blocks),
+    baseCv: p.baseCv ?? "",
+    cvFormat: p.cvFormat ?? "",
+    skills: Array.isArray(p.skills) ? p.skills : [],
+    settings: parseHuntSettings(p.settings),
+  };
+}
+
+export function toApiTokenUI(token: ApiToken): ApiTokenUI {
+  return {
+    id: token.id,
+    name: token.name,
+    prefix: token.prefix,
+    scopes: token.scopes,
+    lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
+    revokedAt: token.revokedAt?.toISOString() ?? null,
+    createdAt: token.createdAt.toISOString(),
   };
 }
 
@@ -126,7 +146,11 @@ function buildCv(title: string, keywords: string[], profile: ProfileUI): KitCv {
   );
 
   const skills = Array.from(
-    new Set([...keywords, ...profile.experienceBlocks.flatMap((block) => block.tags)]),
+    new Set([
+      ...keywords,
+      ...profile.experienceBlocks.flatMap((block) => block.tags),
+      ...profile.skills,
+    ]),
   ).slice(0, 16);
 
   return {
@@ -148,12 +172,31 @@ export function buildDraftCvFromUI(job: JobUI, profile: ProfileUI): KitCv {
   return buildCv(job.role, job.matchedSkills, profile);
 }
 
-export function toJobUI(job: Job & { kits: Kit[] }, profile: ProfileUI): JobUI {
+export function toJobUI(
+  job: Job & { kits: Kit[] },
+  profile: ProfileUI,
+  now = new Date(),
+): JobUI {
   const latestKit = job.kits[0] ? toKitUI(job.kits[0]) : null;
   const jdSummary = job.jdText.replace(/\s+/g, " ").trim();
-  const daysSinceApplied = job.appliedAt
-    ? Math.max(0, Math.floor((Date.now() - job.appliedAt.getTime()) / 864e5))
-    : 0;
+  const daysSinceApplied = job.appliedAt ? addisDaysBetween(job.appliedAt, now) : 0;
+  const followUpDue =
+    !!job.appliedAt &&
+    ["Applied", "Follow-up"].includes(job.status) &&
+    daysSinceApplied >= 5;
+
+  const fit = evaluateFit(
+    {
+      fitScore: job.fitScore,
+      keywords: job.keywords,
+      missing: job.missing,
+      hiresEthiopia: job.hiresEthiopia,
+      payUsdMonth: job.payUsdMonth,
+      tzGapHours: job.tzGapHours,
+      contractType: job.contractType,
+    },
+    profile.settings.dealbreakers,
+  );
 
   return {
     id: job.id,
@@ -165,13 +208,29 @@ export function toJobUI(job: Job & { kits: Kit[] }, profile: ProfileUI): JobUI {
     appliedAt: job.appliedAt ? job.appliedAt.toISOString() : null,
     createdAt: job.createdAt.toISOString(),
     daysSinceApplied,
-    fitScore: job.fitScore,
+    followUpDue,
+    fitScore: fit.fitScore,
     url: job.url,
-    matchedSkills: job.keywords,
-    missingSkills: job.missing,
+    matchedSkills: fit.matchedSkills,
+    missingSkills: fit.missingSkills,
     jdSummary: jdSummary.slice(0, 180) + (jdSummary.length > 180 ? "…" : ""),
     jdText: job.jdText,
     latestKit,
     draftCv: buildDraftCv(job, profile),
+
+    contact: job.contact,
+    deadline: job.deadline ? job.deadline.toISOString() : null,
+    payUsdMonth: job.payUsdMonth,
+    tzGapHours: job.tzGapHours,
+    hiresEthiopia: job.hiresEthiopia,
+    contractType: job.contractType,
+    notes: job.notes,
+    needsReview: job.needsReview,
+    source: job.source,
+    isDemo: job.isDemo,
+    extraction: job.extraction,
+    dealbreakers: fit.dealbreakers,
+    unknowns: fit.unknowns,
+    blocked: fit.blocked,
   };
 }

@@ -1,3 +1,5 @@
+import type { HuntSettings } from "./settings";
+
 export type PortfolioLink = {
   id: string;
   title: string;
@@ -27,6 +29,10 @@ export type ProfileUI = {
   targetCompensation: string;
   portfolioLinks: PortfolioLink[];
   experienceBlocks: ExperienceBlock[];
+  baseCv: string;
+  cvFormat: string;
+  skills: string[];
+  settings: HuntSettings;
 };
 
 export type KitBullet = { text: string; src?: number };
@@ -60,6 +66,7 @@ export type JobUI = {
   appliedAt: string | null;
   createdAt: string;
   daysSinceApplied: number;
+  followUpDue: boolean;
   fitScore: number | null;
   url: string;
   matchedSkills: string[];
@@ -68,6 +75,43 @@ export type JobUI = {
   jdText: string;
   latestKit: KitUI | null;
   draftCv: KitCv;
+
+  // Career Brain additions
+  contact: string;
+  deadline: string | null;
+  payUsdMonth: number | null;
+  tzGapHours: number | null;
+  hiresEthiopia: boolean | null;
+  contractType: string | null;
+  notes: string;
+  needsReview: boolean;
+  source: string;
+  isDemo: boolean;
+  extraction: unknown;
+  dealbreakers: string[];
+  unknowns: string[];
+  blocked: boolean;
+};
+
+export type ApiTokenUI = {
+  id: number;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+};
+
+export type ProgressUI = {
+  weeklyGoal: number;
+  appliedThisWeek: number;
+  remaining: number;
+  activePipeline: number;
+  followUpsDue: number;
+  interviews: number;
+  byStatus: Record<string, number>;
+  generatedAt: string;
 };
 
 export type McpToolMeta = {
@@ -76,9 +120,30 @@ export type McpToolMeta = {
   inputSchema: unknown;
 };
 
-export type ToastTone = "indigo" | "amber";
+export type ToastTone = "indigo" | "amber" | "green" | "red";
+
+export type AppearanceSettings = {
+  compact: boolean;
+  showDemo: boolean;
+  reduceMotion: boolean;
+};
+
+export type TodayMeta = {
+  weekday: string;
+  date: string;
+  ethiopian: string;
+  hour: number;
+};
 
 export type ViewName = "vault" | "bridge" | "studio" | "brain" | "mcp";
+
+export type CareerBrainView =
+  | "today"
+  | "pipeline"
+  | "add"
+  | "profile"
+  | "plan"
+  | "settings";
 
 export type PomodoroUI = {
   seconds: number;

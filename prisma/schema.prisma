@@ -22,6 +22,13 @@ model Profile {
   workModePreference String @default("Remote (Preferred)")
   targetCompensation String @default("")
   portfolioLinks     Json   @default("[]")
+
+  // Career Brain additions. All nullable/defaulted so existing rows keep working.
+  baseCv   String   @default("")
+  cvFormat String   @default("")
+  skills   String[] @default([])
+  settings Json     @default("{}")
+  updatedAt DateTime @updatedAt
 }
 
 model Job {
@@ -35,10 +42,31 @@ model Job {
   keywords  String[]
   missing   String[]
   fitScore  Float?
-  status    String    @default("Saved") // Saved | Tailored | Applied | Follow-up | Interview | Rejected | Offer
+  status    String    @default("Saved") // Saved | Tailored | Applied | Follow-up | Interview | Rejected | Offer | Ghosted
   appliedAt DateTime?
   createdAt DateTime  @default(now())
-  kits      Kit[]
+
+  // Career Brain additions. Dealbreaker fields are deliberately nullable:
+  // null = unknown, and unknown must never trigger a dealbreaker.
+  contact        String    @default("")
+  deadline       DateTime?
+  payUsdMonth    Int?
+  tzGapHours     Int?
+  hiresEthiopia  Boolean?
+  contractType   String?
+  notes          String    @default("")
+  needsReview    Boolean   @default(false)
+  source         String    @default("")
+  isDemo         Boolean   @default(false)
+  extraction     Json?
+  dedupeKey      String?   @unique
+  updatedAt      DateTime  @updatedAt
+
+  kits Kit[]
+
+  @@index([isDemo, status])
+  @@index([appliedAt])
+  @@index([createdAt])
 }
 
 // One immutable snapshot per tailoring run. Never overwrite, so you keep every version.
@@ -55,4 +83,19 @@ model Kit {
   followUp12     String   @default("")
   createdAt      DateTime @default(now())
   @@unique([jobId, version])
+}
+
+// Hashed, scoped API tokens for intake, read APIs and MCP.
+// The raw token is shown exactly once, at creation time. Only the SHA-256 hash is stored.
+model ApiToken {
+  id         Int       @id @default(autoincrement())
+  name       String
+  prefix     String    @unique
+  tokenHash  String    @unique
+  scopes     String[]  @default([])
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([revokedAt])
 }

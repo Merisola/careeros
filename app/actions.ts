@@ -1,20 +1,32 @@
 "use server";
 
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db, getProfile } from "@/lib/db";
-import { createJob, fetchReader } from "@/lib/jobs";
+import { clearDemoJobs, loadDemoJobs } from "@/lib/demo";
+import { extractJob } from "@/lib/extract";
 import { verifyCv } from "@/lib/guardrails";
-import { handleRpc, JOB_STATUSES } from "@/lib/mcp";
+import { createJobDetailed, fetchJobPage } from "@/lib/jobs";
+import { handleRpc } from "@/lib/mcp";
+import { mergeHuntSettings } from "@/lib/settings";
+import { isJobStatus } from "@/lib/statuses";
+import { generateApiToken, normalizeScopes } from "@/lib/tokens";
 import {
   buildDraftCv,
   normalizeBlocks,
   normalizeCv,
   normalizePortfolio,
+  toApiTokenUI,
   toJobUI,
   toProfileUI,
 } from "@/lib/ui";
-import type { JobUI, PortfolioLink, ProfileUI } from "@/lib/types";
+import type {
+  ApiTokenUI,
+  JobUI,
+  PortfolioLink,
+  ProfileUI,
+} from "@/lib/types";
 
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -44,13 +56,15 @@ export async function ingestJob(input: {
     return { ok: false, error: "Paste a job description first (at least a couple of sentences)." };
   }
 
-  const job = await createJob({
+  const { job } = await createJobDetailed({
     url: input.url?.trim() || undefined,
-    title: input.role.trim() || "Technical Project Manager",
-    company: input.company.trim() || "Stealth SaaS",
+    title: input.role.trim() || "Untitled role",
+    company: input.company.trim() || "Unknown",
     jdText,
     workMode: input.workMode || "Remote (Preferred)",
     salary: input.salary.trim(),
+    needsReview: false,
+    source: "manual",
   });
 
   revalidatePath("/");
@@ -61,7 +75,17 @@ export async function ingestJob(input: {
 export async function fetchJobFromUrl(
   rawUrl: string,
 ): Promise<
-  { ok: true; data: { url: string; jdText: string } } | { ok: false; error: string; authwall: boolean }
+  | {
+      ok: true;
+      data: {
+        url: string;
+        jdText: string;
+        title: string;
+        company: string;
+        needsReview: boolean;
+      };
+    }
+  | { ok: false; error: string; authwall: boolean }
 > {
   const trimmed = rawUrl.trim();
   let parsed: URL;
@@ -72,19 +96,28 @@ export async function fetchJobFromUrl(
     return { ok: false, error: "Enter a valid http(s) job URL.", authwall: false };
   }
 
-  const jdText = await fetchReader(parsed.toString());
-  if (!jdText) {
+  const page = await fetchJobPage(parsed.toString());
+  if (!page) {
     const authwall = /(^|\.)linkedin\.com$/i.test(parsed.hostname);
     return {
       ok: false,
       error: authwall
-        ? "LinkedIn authwall detected (HTTP 999) — paste the JD with Tier 1 or use the bookmarklet."
-        : "The reader API could not extract this page. Paste the JD instead.",
+        ? "LinkedIn authwall detected — use the Anchor Tab clipper or paste the JD."
+        : "Could not extract this page. Paste the JD instead.",
       authwall,
     };
   }
 
-  return { ok: true, data: { url: parsed.toString(), jdText } };
+  return {
+    ok: true,
+    data: {
+      url: page.payload.url || parsed.toString(),
+      jdText: page.extraction.jdText,
+      title: page.extraction.title,
+      company: page.extraction.company,
+      needsReview: page.extraction.needsReview,
+    },
+  };
 }
 
 export async function ingestCapturedTab(input: {
@@ -94,22 +127,45 @@ export async function ingestCapturedTab(input: {
   company: string;
   workMode: string;
   salary: string;
+  html?: string;
+  jsonLd?: unknown;
 }): Promise<ActionResult<JobUI>> {
   const innerText = (input.innerText ?? "").trim();
-  if (!innerText) {
+  if (!innerText && !input.html && input.jsonLd === undefined) {
     return { ok: false, error: "Captured document.body.innerText cannot be empty." };
   }
 
-  const role =
-    input.pageTitle.split("|")[0].split(/\s[-–]\s/)[0].trim() || "Technical Project Manager";
+  const extraction = await extractJob({
+    url: input.url.trim(),
+    title: input.pageTitle,
+    innerText,
+    html: input.html,
+    jsonLd: input.jsonLd,
+    company: input.company.trim(),
+    workMode: input.workMode,
+    salary: input.salary,
+  });
 
-  const job = await createJob({
-    url: input.url.trim() || undefined,
-    title: role,
-    company: input.company.trim() || "Captured Company",
-    jdText: innerText,
-    workMode: input.workMode || "Remote (Preferred)",
-    salary: input.salary.trim(),
+  if (extraction.jdText.length < 20) {
+    return { ok: false, error: "The captured job description is too short." };
+  }
+
+  const { job } = await createJobDetailed({
+    url: extraction.url,
+    title: extraction.title,
+    company: extraction.company,
+    jdText: extraction.jdText,
+    workMode: extraction.workMode,
+    salary: extraction.salary,
+    contact: extraction.contact,
+    deadline: extraction.deadline,
+    payUsdMonth: extraction.payUsdMonth,
+    tzGapHours: extraction.tzGapHours,
+    hiresEthiopia: extraction.hiresEthiopia,
+    contractType: extraction.contractType,
+    needsReview: extraction.needsReview,
+    source: extraction.source,
+    extraction: extraction.extraction,
   });
 
   revalidatePath("/");
@@ -120,7 +176,7 @@ export async function updateJobStatus(
   jobId: number,
   status: string,
 ): Promise<ActionResult<JobUI>> {
-  if (!(JOB_STATUSES as readonly string[]).includes(status)) {
+  if (!isJobStatus(status)) {
     return { ok: false, error: "Invalid status." };
   }
 
@@ -143,6 +199,67 @@ export async function updateJobStatus(
   return job ? { ok: true, data: job } : { ok: false, error: "Job not found." };
 }
 
+export async function updateJobDetails(
+  jobId: number,
+  patch: {
+    contact?: string;
+    deadline?: string | null;
+    payUsdMonth?: number | null;
+    tzGapHours?: number | null;
+    hiresEthiopia?: boolean | null;
+    contractType?: string | null;
+    notes?: string;
+    needsReview?: boolean;
+    salary?: string;
+    workMode?: string;
+  },
+): Promise<ActionResult<JobUI>> {
+  const data: Record<string, unknown> = {};
+
+  for (const field of ["contact", "notes", "salary", "workMode"] as const) {
+    if (patch[field] !== undefined) data[field] = String(patch[field]).trim();
+  }
+  if (patch.needsReview !== undefined) data.needsReview = !!patch.needsReview;
+  if (patch.payUsdMonth !== undefined) {
+    if (patch.payUsdMonth !== null && (!Number.isInteger(patch.payUsdMonth) || patch.payUsdMonth < 0)) {
+      return { ok: false, error: "Monthly pay must be a non-negative integer or blank." };
+    }
+    data.payUsdMonth = patch.payUsdMonth;
+  }
+  if (patch.tzGapHours !== undefined) {
+    if (patch.tzGapHours !== null && (!Number.isInteger(patch.tzGapHours) || patch.tzGapHours < 0)) {
+      return { ok: false, error: "Timezone gap must be a non-negative integer or blank." };
+    }
+    data.tzGapHours = patch.tzGapHours;
+  }
+  if (patch.hiresEthiopia !== undefined) data.hiresEthiopia = patch.hiresEthiopia;
+  if (patch.contractType !== undefined) data.contractType = patch.contractType;
+  if (patch.deadline !== undefined) {
+    if (patch.deadline === null || patch.deadline === "") data.deadline = null;
+    else {
+      const date = new Date(patch.deadline);
+      if (!Number.isFinite(date.getTime())) return { ok: false, error: "Invalid deadline." };
+      data.deadline = date;
+    }
+  }
+
+  if (Object.keys(data).length === 0) {
+    return { ok: false, error: "Nothing to update." };
+  }
+
+  const existing = await db.job.findUnique({ where: { id: jobId }, select: { id: true } });
+  if (!existing) return { ok: false, error: "Job not found." };
+
+  await db.job.update({
+    where: { id: jobId },
+    data: data as Prisma.JobUpdateInput,
+  });
+
+  revalidatePath("/");
+  const job = await loadJobUI(jobId);
+  return job ? { ok: true, data: job } : { ok: false, error: "Job not found." };
+}
+
 export async function saveProfile(input: {
   name: string;
   headline: string;
@@ -152,8 +269,15 @@ export async function saveProfile(input: {
   education: string;
   workModePreference: string;
   targetCompensation: string;
+  baseCv?: string;
+  cvFormat?: string;
+  skills?: string[];
 }): Promise<ActionResult<ProfileUI>> {
   const current = await getProfile();
+  const skills = Array.isArray(input.skills)
+    ? [...new Set(input.skills.map((skill) => skill.trim()).filter(Boolean))]
+    : current.skills;
+
   const updated = await db.profile.update({
     where: { handle: current.handle },
     data: {
@@ -165,7 +289,22 @@ export async function saveProfile(input: {
       education: input.education.trim(),
       workModePreference: input.workModePreference.trim() || "Remote (Preferred)",
       targetCompensation: input.targetCompensation.trim(),
+      baseCv: input.baseCv !== undefined ? input.baseCv.trim() : current.baseCv,
+      cvFormat: input.cvFormat !== undefined ? input.cvFormat.trim() : current.cvFormat,
+      skills,
     },
+  });
+
+  revalidatePath("/");
+  return { ok: true, data: toProfileUI(updated) };
+}
+
+export async function saveHuntSettings(patch: unknown): Promise<ActionResult<ProfileUI>> {
+  const current = await getProfile();
+  const settings = mergeHuntSettings(current.settings, patch);
+  const updated = await db.profile.update({
+    where: { handle: current.handle },
+    data: { settings },
   });
 
   revalidatePath("/");
@@ -279,6 +418,11 @@ export async function saveProfileJson(json: string): Promise<ActionResult<Profil
         typeof parsed.targetCompensation === "string"
           ? parsed.targetCompensation.trim()
           : current.targetCompensation,
+      baseCv: typeof parsed.baseCv === "string" ? parsed.baseCv.trim() : current.baseCv,
+      cvFormat: typeof parsed.cvFormat === "string" ? parsed.cvFormat.trim() : current.cvFormat,
+      skills: Array.isArray(parsed.skills)
+        ? parsed.skills.filter((skill: unknown): skill is string => typeof skill === "string")
+        : current.skills,
       ...(blockSource !== undefined ? { blocks: normalizeBlocks(blockSource) } : {}),
       ...(parsed.portfolioLinks !== undefined
         ? { portfolioLinks: normalizePortfolio(parsed.portfolioLinks) }
@@ -327,6 +471,7 @@ export async function saveKitEdits(
     },
   });
 
+  // Every save is a new version; only the first save moves Saved -> Tailored.
   await db.job.updateMany({
     where: { id: jobId, status: "Saved" },
     data: { status: "Tailored" },
@@ -361,35 +506,90 @@ export async function invokeMcp(
   }
 }
 
+export async function listApiTokens(): Promise<ActionResult<ApiTokenUI[]>> {
+  const tokens = await db.apiToken.findMany({ orderBy: { createdAt: "desc" } });
+  return { ok: true, data: tokens.map(toApiTokenUI) };
+}
+
+export async function createApiToken(input: {
+  name: string;
+  scopes: string[];
+}): Promise<ActionResult<{ token: string; record: ApiTokenUI }>> {
+  const name = input.name.trim() || "Untitled token";
+  const scopes = normalizeScopes(input.scopes);
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const generated = generateApiToken();
+    try {
+      const token = await db.apiToken.create({
+        data: {
+          name,
+          prefix: generated.prefix,
+          tokenHash: generated.tokenHash,
+          scopes,
+        },
+      });
+      revalidatePath("/");
+      return { ok: true, data: { token: generated.raw, record: toApiTokenUI(token) } };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        continue;
+      }
+      return { ok: false, error: "Could not create the token." };
+    }
+  }
+
+  return { ok: false, error: "Could not generate a unique token. Try again." };
+}
+
+export async function revokeApiToken(id: number): Promise<ActionResult<ApiTokenUI>> {
+  const existing = await db.apiToken.findUnique({ where: { id } });
+  if (!existing) return { ok: false, error: "Token not found." };
+  const token = await db.apiToken.update({
+    where: { id },
+    data: { revokedAt: existing.revokedAt ?? new Date() },
+  });
+  revalidatePath("/");
+  return { ok: true, data: toApiTokenUI(token) };
+}
+
 export async function getIntakeSnippet(
   kind: "bookmarklet" | "anchor",
 ): Promise<{ ok: true; data: string } | { ok: false; error: string }> {
-  const token = process.env.API_TOKEN;
-  if (!token) return { ok: false, error: "API_TOKEN is not configured on the server." };
-
   const h = headers();
   const host = h.get("host") ?? "careeros-rose-iota.vercel.app";
   const proto =
     h.get("x-forwarded-proto") ??
     (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
   const origin = `${proto}://${host}`;
+  // The raw token is never embedded here. The token manager is the only place
+  // a token is shown, exactly once. Paste it into the client config yourself.
+  const tokenPlaceholder = "__PASTE_TOKEN_FROM_TOKEN_MANAGER__";
 
   if (kind === "anchor") {
     return {
       ok: true,
       data: `// Anchor Tab action -> POST ${origin}/api/jobs/intake
-async function sendActiveTabToJobHunt(tab) {
+async function captureActiveTab(tab) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => ({
+      url: location.href,
+      title: document.title,
+      innerText: document.body.innerText.slice(0, 30000),
+      jsonLd: [...document.querySelectorAll('script[type="application/ld+json"]')]
+        .map((node) => node.textContent)
+        .filter(Boolean)
+        .slice(0, 10),
+    }),
+  });
   const res = await fetch("${origin}/api/jobs/intake", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer ${token}",
+      Authorization: "Bearer ${tokenPlaceholder}",
     },
-    body: JSON.stringify({
-      url: tab.url,
-      title: tab.title,
-      innerText: (tab.innerText ?? document.body.innerText).slice(0, 30000),
-    }),
+    body: JSON.stringify(result),
   });
   return res.json();
 }`,
@@ -398,6 +598,26 @@ async function sendActiveTabToJobHunt(tab) {
 
   return {
     ok: true,
-    data: `javascript:(async()=>{try{const t=document.body.innerText.slice(0,30000);const r=await fetch('${origin}/api/jobs/intake',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer ${token}'},body:JSON.stringify({url:location.href,title:document.title,innerText:t})});const j=await r.json();alert(r.ok?'Saved to CareerOS Vault! Fit: '+(j.fitScore??'-'):'CareerOS error: '+(j.error||r.status))}catch(e){alert('CareerOS save failed: '+e.message)}})();`,
+    data: `javascript:(async()=>{try{const j=[...document.querySelectorAll('script[type="application/ld+json"]')].map(s=>s.textContent).filter(Boolean).slice(0,10);const t=document.body.innerText.slice(0,30000);const r=await fetch('${origin}/api/jobs/intake',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer ${tokenPlaceholder}'},body:JSON.stringify({url:location.href,title:document.title,innerText:t,jsonLd:j})});const d=await r.json();alert(r.ok?'Saved to CareerOS! Fit: '+(d.fitScore??'-'):'CareerOS error: '+(d.error||r.status))}catch(e){alert('CareerOS save failed: '+e.message)}})();`,
   };
+}
+
+/**
+ * Sample data is opt-in only. Rows are marked isDemo and are excluded from
+ * progress, follow-ups, "Up next", pipeline counts and every MCP tool.
+ */
+export async function loadSampleData(): Promise<ActionResult<JobUI[]>> {
+  const { jobs } = await loadDemoJobs();
+  revalidatePath("/");
+  const profile = await loadProfileUI();
+  return {
+    ok: true,
+    data: jobs.map((job) => toJobUI(job, profile)),
+  };
+}
+
+export async function clearSampleData(): Promise<ActionResult<{ removed: number }>> {
+  const removed = await clearDemoJobs();
+  revalidatePath("/");
+  return { ok: true, data: { removed } };
 }

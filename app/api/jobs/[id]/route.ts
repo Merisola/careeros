@@ -58,7 +58,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     if (body.status === "Applied" && !existing.appliedAt) data.appliedAt = new Date();
   }
 
-  for (const field of ["contact", "notes", "salary", "workMode"] as const) {
+  for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url"] as const) {
     if (body[field] !== undefined) {
       if (typeof body[field] !== "string") {
         return NextResponse.json({ error: `${field} must be a string` }, { status: 400 });
@@ -117,4 +117,18 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     data: data as Prisma.JobUpdateInput,
   });
   return NextResponse.json(job, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function DELETE(req: NextRequest, { params }: Params) {
+  const auth = await requireApiAuth(req, "jobs:write");
+  if (!auth.ok) return auth.response;
+
+  const id = parseId(params.id);
+  if (!id) return NextResponse.json({ error: "invalid id" }, { status: 400 });
+
+  const existing = await db.job.findFirst({ where: { id, isDemo: false } });
+  if (!existing) return NextResponse.json({ error: "not found" }, { status: 404 });
+
+  await db.job.delete({ where: { id } });
+  return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
 }

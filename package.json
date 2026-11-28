@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "db:push": "prisma db push",
     "db:prepush": "tsx scripts/prepush-dedupe.ts",
-    "fixtures:capture": "tsx scripts/capture-fixtures.ts"
+    "fixtures:capture": "tsx scripts/capture-fixtures.ts",
+    "gen:html": "tsx scripts/generate-html.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

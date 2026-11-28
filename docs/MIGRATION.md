@@ -63,6 +63,33 @@ Read every warning. Expected additions:
 Do not accept a warning that says a column or table will be dropped. Stop and
 compare against `prisma/schema.prisma`.
 
+### The `updatedAt` NOT NULL trap
+
+`@updatedAt` is emitted as `TIMESTAMP(3) NOT NULL` with **no default**. Adding
+that to a **non-empty** table fails in Postgres (`column contains null values`).
+`Job` is usually empty on first migration, but `Profile` almost never is.
+
+Pre-create both columns with a default before the push (idempotent):
+
+```sql
+ALTER TABLE "Profile" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE "Job"     ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+```
+
+`db push` then reconciles the default away. Without this step the push can fail
+partway (Job altered, Profile untouched).
+
+### The `dedupeKey` unique-index warning
+
+`prisma db push` reports "data loss" for the new unique index on `dedupeKey`.
+That is only a real failure if two rows already share a normalised URL. The
+prepush backfills and merges duplicates first, so run it, confirm zero
+duplicates, then apply with:
+
+```bash
+npx prisma db push --accept-data-loss
+```
+
 Then apply and generate:
 
 ```bash

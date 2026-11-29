@@ -1,8 +1,12 @@
+import { Prisma } from "@prisma/client";
 import { db, getProfile, type Block } from "@/lib/db";
+import { clearDemoJobs, loadDemoJobs } from "@/lib/demo";
+import { extractJob } from "@/lib/extract";
 import { verifyCv } from "@/lib/guardrails";
-import { createJobDetailed, fetchJobPage, getProgress, pendingFollowUps } from "@/lib/jobs";
+import { createJobDetailed, fetchJobPage, getProgress, listJobs, pendingFollowUps } from "@/lib/jobs";
 import { mergeHuntSettings } from "@/lib/settings";
 import { isJobStatus, JOB_STATUSES } from "@/lib/statuses";
+import { buildDraftCv, normalizeBlocks, normalizePortfolio, toProfileUI } from "@/lib/ui";
 
 export { JOB_STATUSES } from "@/lib/statuses";
 
@@ -93,6 +97,210 @@ export const MCP_TOOLS = [
     name: "get_progress",
     description:
       "Weekly goal progress, active pipeline, interviews and follow-ups due. Demo jobs are excluded.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_jobs",
+    description:
+      "List saved jobs. Demo rows are excluded unless include_demo is true.",
+    inputSchema: {
+      type: "object",
+      properties: { include_demo: { type: "boolean" } },
+    },
+  },
+  {
+    name: "fetch_job_page",
+    description:
+      "Read a job posting URL (reader fallback included) and return the extracted JD without saving.",
+    inputSchema: {
+      type: "object",
+      properties: { url: str("Job posting URL") },
+      required: ["url"],
+    },
+  },
+  {
+    name: "ingest_captured_tab",
+    description:
+      "Save a job from a captured browser tab: pass innerText, html, jsonLd, or just a url. Optional role/company/workMode/salary/contact/notes overrides.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: str("Page URL"),
+        title: str("Page title"),
+        innerText: str("document.body.innerText (first 30k chars)"),
+        html: str("Full page HTML"),
+        jsonLd: { description: "JSON-LD script contents (array or object)" },
+        role: str("Role override"),
+        company: str("Company override"),
+        workMode: str("Remote | Hybrid | On-Site"),
+        salary: str("Compensation"),
+        contact: str("Recruiter / contact email"),
+        notes: str("Notes"),
+      },
+    },
+  },
+  {
+    name: "update_job_details",
+    description:
+      "Edit a saved job's fields (title, company, url, notes, contact, salary, workMode, deadline, pay, tz gap, hiresEthiopia, contractType, needsReview).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "number" },
+        title: str("Role title"),
+        company: str("Company"),
+        url: str("Job link"),
+        contact: str("Recruiter / contact email"),
+        notes: str("Notes"),
+        salary: str("Compensation"),
+        workMode: str("Remote | Hybrid | On-Site"),
+        deadline: str("ISO date or null"),
+        payUsdMonth: { type: "number" },
+        tzGapHours: { type: "number" },
+        hiresEthiopia: { type: "boolean" },
+        contractType: str("Full-time | Part-time | Contract | Temporary | Internship | Freelance"),
+        needsReview: { type: "boolean" },
+      },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "delete_job",
+    description: "Delete a saved job (demo rows are not deletable this way).",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "number" } },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "save_profile",
+    description:
+      "Update master profile basics and skills. Omit a field to leave it unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: str("Full name"),
+        headline: str("Headline"),
+        contact: str("Email / phone / LinkedIn"),
+        site: str("Personal site"),
+        summary: str("Professional summary"),
+        education: str("Education"),
+        workModePreference: str("Remote (Preferred) | Hybrid | On-Site"),
+        targetCompensation: str("Target compensation"),
+        baseCv: str("Base CV markdown"),
+        cvFormat: str("CV format notes"),
+        skills: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "save_hunt_settings",
+    description:
+      "Update hunt settings: weekly_goal and dealbreakers (requireHiresEthiopia, minPayUsdMonth, maxTzGapHours, contractTypes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        weekly_goal: { type: "number" },
+        dealbreakers: {
+          type: "object",
+          properties: {
+            requireHiresEthiopia: { type: "boolean" },
+            minPayUsdMonth: { type: "number" },
+            maxTzGapHours: { type: "number" },
+            contractTypes: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "save_portfolio_links",
+    description: "Replace the portfolio links list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        links: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: str("Project title"),
+              url: str("Link"),
+              stack: { type: "array", items: { type: "string" } },
+              pitch: str("One-line pitch"),
+            },
+            required: ["title"],
+          },
+        },
+      },
+      required: ["links"],
+    },
+  },
+  {
+    name: "add_profile_block",
+    description: "Add an experience block to the master profile.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        role: str("Project / role title"),
+        org: str("Organisation"),
+        period: str("Time period"),
+        tags: str("Comma-separated tags"),
+        bullet: str("Action + Context + Metric bullet"),
+      },
+      required: ["role", "bullet"],
+    },
+  },
+  {
+    name: "delete_profile_block",
+    description: "Remove an experience block by id.",
+    inputSchema: {
+      type: "object",
+      properties: { block_id: str("Block id from get_master_profile") },
+      required: ["block_id"],
+    },
+  },
+  {
+    name: "save_profile_json",
+    description:
+      "Overwrite the profile from a JSON object (same shape as the Master Brain JSON editor).",
+    inputSchema: {
+      type: "object",
+      properties: { json: str("Full profile JSON") },
+      required: ["json"],
+    },
+  },
+  {
+    name: "build_draft_cv",
+    description:
+      "Return the auto-generated draft CV for a job (ranked blocks, matched skills) without saving.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "number" } },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "get_intake_snippet",
+    description:
+      "Generate the bookmarklet or Anchor Tab snippet for one-click tab capture. Provide the app origin.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: str("bookmarklet | anchor"),
+        origin: str("App origin, e.g. https://careeros-rose-iota.vercel.app"),
+      },
+    },
+  },
+  {
+    name: "load_sample_data",
+    description: "Load the demo job set (idempotent).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "clear_sample_data",
+    description: "Delete all demo jobs.",
     inputSchema: { type: "object", properties: {} },
   },
 ];
@@ -242,6 +450,409 @@ export async function callTool(name: string, a: any): Promise<unknown> {
 
     case "get_progress":
       return getProgress();
+
+    case "list_jobs": {
+      const jobs = await listJobs({ includeDemo: !!a.include_demo });
+      return jobs.map((job) => ({
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        status: job.status,
+        url: job.url,
+        fitScore: job.fitScore,
+        keywords: job.keywords,
+        missing: job.missing,
+        needsReview: job.needsReview,
+        isDemo: job.isDemo,
+        appliedAt: job.appliedAt?.toISOString() ?? null,
+        createdAt: job.createdAt.toISOString(),
+        workMode: job.workMode,
+        salary: job.salary,
+        payUsdMonth: job.payUsdMonth,
+        tzGapHours: job.tzGapHours,
+        hiresEthiopia: job.hiresEthiopia,
+        contractType: job.contractType,
+        contact: job.contact,
+        deadline: job.deadline?.toISOString() ?? null,
+        notes: job.notes,
+        latestKitVersion: job.kits[0]?.version ?? null,
+      }));
+    }
+
+    case "fetch_job_page": {
+      const page = await fetchJobPage(String(a.url));
+      if (!page) {
+        throw new Error(
+          "Could not read that page (blocked, login wall, or unsafe URL). Paste the job description instead.",
+        );
+      }
+      return {
+        url: page.extraction.url || String(a.url),
+        title: page.extraction.title,
+        company: page.extraction.company,
+        workMode: page.extraction.workMode,
+        salary: page.extraction.salary,
+        jdText: page.extraction.jdText,
+        needsReview: page.extraction.needsReview,
+      };
+    }
+
+    case "ingest_captured_tab": {
+      const innerText = typeof a.innerText === "string" ? a.innerText : "";
+      const html = typeof a.html === "string" ? a.html : "";
+      const jsonLd = a.jsonLd;
+      const hasText = !!innerText.trim() || !!html.trim() || jsonLd !== undefined;
+      const url = typeof a.url === "string" ? a.url.trim() : "";
+
+      if (!hasText && !url) {
+        throw new Error("Provide innerText, html, jsonLd, or url.");
+      }
+
+      let extraction;
+      try {
+        if (hasText) {
+          extraction = await extractJob({
+            url,
+            title: typeof a.title === "string" ? a.title : "",
+            innerText,
+            html,
+            jsonLd,
+            role: typeof a.role === "string" ? a.role : "",
+            company: typeof a.company === "string" ? a.company : "",
+            workMode: typeof a.workMode === "string" ? a.workMode : "",
+            salary: typeof a.salary === "string" ? a.salary : "",
+            contact: typeof a.contact === "string" ? a.contact : "",
+          });
+        } else {
+          const page = await fetchJobPage(url);
+          if (!page) throw new Error("Could not read that page. Paste the job description instead.");
+          extraction = page.extraction;
+          if (typeof a.role === "string" && a.role.trim()) extraction.title = a.role.trim();
+          if (typeof a.company === "string" && a.company.trim()) extraction.company = a.company.trim();
+          if (typeof a.workMode === "string" && a.workMode.trim()) extraction.workMode = a.workMode;
+          if (typeof a.salary === "string") extraction.salary = a.salary;
+          if (typeof a.contact === "string") extraction.contact = a.contact;
+        }
+      } catch {
+        throw new Error("Could not parse the captured page.");
+      }
+
+      if (!extraction.jdText || extraction.jdText.length < 20) {
+        throw new Error("The captured job description is too short.");
+      }
+
+      const { job, duplicate } = await createJobDetailed({
+        url: extraction.url,
+        title: extraction.title,
+        company: extraction.company,
+        jdText: extraction.jdText,
+        workMode: extraction.workMode,
+        salary: extraction.salary,
+        contact: extraction.contact,
+        deadline: extraction.deadline,
+        payUsdMonth: extraction.payUsdMonth,
+        tzGapHours: extraction.tzGapHours,
+        hiresEthiopia: extraction.hiresEthiopia,
+        contractType: extraction.contractType,
+        needsReview: extraction.needsReview,
+        source: extraction.source,
+        extraction: extraction.extraction,
+        notes: typeof a.notes === "string" ? a.notes : "",
+      });
+
+      return {
+        job_id: job.id,
+        title: job.title,
+        company: job.company,
+        fitScore: job.fitScore,
+        keywords: job.keywords,
+        missing: job.missing,
+        needsReview: job.needsReview,
+        duplicate,
+      };
+    }
+
+    case "update_job_details": {
+      const existing = await db.job.findFirst({ where: { id: a.job_id, isDemo: false } });
+      if (!existing) throw new Error("Job not found");
+
+      const data: Record<string, unknown> = {};
+
+      for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url"] as const) {
+        if (a[field] !== undefined) {
+          if (typeof a[field] !== "string") throw new Error(`${field} must be a string`);
+          data[field] = (a[field] as string).trim();
+        }
+      }
+
+      if (a.needsReview !== undefined) {
+        if (typeof a.needsReview !== "boolean") throw new Error("needsReview must be a boolean");
+        data.needsReview = a.needsReview;
+      }
+
+      for (const field of ["payUsdMonth", "tzGapHours"] as const) {
+        if (a[field] !== undefined) {
+          if (a[field] === null) data[field] = null;
+          else if (typeof a[field] === "number" && Number.isInteger(a[field]) && a[field] >= 0) {
+            data[field] = a[field];
+          } else {
+            throw new Error(`${field} must be a non-negative integer or null`);
+          }
+        }
+      }
+
+      if (a.hiresEthiopia !== undefined) {
+        if (a.hiresEthiopia !== null && typeof a.hiresEthiopia !== "boolean") {
+          throw new Error("hiresEthiopia must be a boolean or null");
+        }
+        data.hiresEthiopia = a.hiresEthiopia;
+      }
+
+      if (a.contractType !== undefined) {
+        if (a.contractType !== null && typeof a.contractType !== "string") {
+          throw new Error("contractType must be a string or null");
+        }
+        data.contractType = a.contractType;
+      }
+
+      if (a.deadline !== undefined) {
+        if (a.deadline === null) data.deadline = null;
+        else if (typeof a.deadline === "string" && Number.isFinite(new Date(a.deadline).getTime())) {
+          data.deadline = new Date(a.deadline);
+        } else {
+          throw new Error("deadline must be an ISO date or null");
+        }
+      }
+
+      if (Object.keys(data).length === 0) throw new Error("No fields to update");
+
+      return db.job.update({
+        where: { id: a.job_id },
+        data: data as Prisma.JobUpdateInput,
+      });
+    }
+
+    case "delete_job": {
+      const existing = await db.job.findFirst({ where: { id: a.job_id, isDemo: false } });
+      if (!existing) throw new Error("Job not found");
+      await db.job.delete({ where: { id: a.job_id } });
+      return { deleted: true, job_id: a.job_id };
+    }
+
+    case "save_profile": {
+      const current = await getProfile();
+      const skillInput: unknown[] = Array.isArray(a.skills) ? a.skills : current.skills;
+      const skills: string[] = [
+        ...new Set(
+          skillInput
+            .filter((skill): skill is string => typeof skill === "string")
+            .map((skill) => skill.trim())
+            .filter(Boolean),
+        ),
+      ];
+
+      const updated = await db.profile.update({
+        where: { handle: current.handle },
+        data: {
+          ...(typeof a.name === "string" ? { name: a.name.trim() || "Your Name" } : {}),
+          ...(typeof a.headline === "string" ? { headline: a.headline.trim() } : {}),
+          ...(typeof a.contact === "string" ? { contact: a.contact.trim() } : {}),
+          ...(typeof a.site === "string" ? { site: a.site.trim() } : {}),
+          ...(typeof a.summary === "string" ? { summary: a.summary.trim() } : {}),
+          ...(typeof a.education === "string" ? { education: a.education.trim() } : {}),
+          ...(typeof a.workModePreference === "string"
+            ? { workModePreference: a.workModePreference.trim() || "Remote (Preferred)" }
+            : {}),
+          ...(typeof a.targetCompensation === "string"
+            ? { targetCompensation: a.targetCompensation.trim() }
+            : {}),
+          ...(typeof a.baseCv === "string" ? { baseCv: a.baseCv.trim() } : {}),
+          ...(typeof a.cvFormat === "string" ? { cvFormat: a.cvFormat.trim() } : {}),
+          skills,
+        },
+      });
+
+      return toProfileUI(updated);
+    }
+
+    case "save_hunt_settings": {
+      const current = await getProfile();
+      const patch: Record<string, unknown> = {};
+      if (typeof a.weekly_goal === "number") patch.weeklyGoal = a.weekly_goal;
+      if (a.dealbreakers !== undefined) patch.dealbreakers = a.dealbreakers;
+      const settings = mergeHuntSettings(current.settings, patch);
+      await db.profile.update({
+        where: { handle: current.handle },
+        data: { settings },
+      });
+      return { settings };
+    }
+
+    case "save_portfolio_links": {
+      const current = await getProfile();
+      const updated = await db.profile.update({
+        where: { handle: current.handle },
+        data: { portfolioLinks: normalizePortfolio(a.links) },
+      });
+      return toProfileUI(updated);
+    }
+
+    case "add_profile_block": {
+      const role = String(a.role ?? "").trim();
+      const bullet = String(a.bullet ?? "").trim();
+      if (!role || !bullet) {
+        throw new Error("Enter both a project/role title and an Action + Context + Metric bullet.");
+      }
+
+      const current = await getProfile();
+      const blocks = normalizeBlocks(current.blocks);
+      const slug =
+        role
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 18) || "block";
+      const id = `exp-${slug}-${Date.now().toString(36).slice(-4)}`;
+
+      const tagInput: unknown[] = Array.isArray(a.tags)
+        ? a.tags
+        : String(a.tags ?? "").split(",");
+      const tags = tagInput
+        .filter((tag): tag is string => typeof tag === "string")
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+
+      const block = {
+        id,
+        role,
+        org: String(a.org ?? "").trim() || "Verified Master Block",
+        period: String(a.period ?? "").trim() || String(new Date().getFullYear()),
+        tags,
+        bullets: [bullet],
+      };
+
+      const updated = await db.profile.update({
+        where: { handle: current.handle },
+        data: { blocks: [block, ...blocks] },
+      });
+      return toProfileUI(updated);
+    }
+
+    case "delete_profile_block": {
+      const current = await getProfile();
+      const blocks = normalizeBlocks(current.blocks).filter((block) => block.id !== a.block_id);
+      const updated = await db.profile.update({
+        where: { handle: current.handle },
+        data: { blocks },
+      });
+      return toProfileUI(updated);
+    }
+
+    case "save_profile_json": {
+      let parsed: any;
+      try {
+        parsed = JSON.parse(String(a.json ?? ""));
+      } catch {
+        throw new Error("That is not valid JSON.");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("JSON root must be an object.");
+      }
+
+      const blockSource = parsed.experienceBlocks ?? parsed.blocks;
+      if (blockSource !== undefined && !Array.isArray(blockSource)) {
+        throw new Error("experienceBlocks must be an array.");
+      }
+      if (parsed.portfolioLinks !== undefined && !Array.isArray(parsed.portfolioLinks)) {
+        throw new Error("portfolioLinks must be an array.");
+      }
+
+      const current = await getProfile();
+      const updated = await db.profile.update({
+        where: { handle: current.handle },
+        data: {
+          name: typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : current.name,
+          headline: typeof parsed.headline === "string" ? parsed.headline.trim() : current.headline,
+          contact: typeof parsed.contact === "string" ? parsed.contact.trim() : current.contact,
+          site: typeof parsed.site === "string" ? parsed.site.trim() : current.site,
+          summary: typeof parsed.summary === "string" ? parsed.summary.trim() : current.summary,
+          education: typeof parsed.education === "string" ? parsed.education.trim() : current.education,
+          workModePreference:
+            typeof parsed.workModePreference === "string"
+              ? parsed.workModePreference.trim()
+              : current.workModePreference,
+          targetCompensation:
+            typeof parsed.targetCompensation === "string"
+              ? parsed.targetCompensation.trim()
+              : current.targetCompensation,
+          baseCv: typeof parsed.baseCv === "string" ? parsed.baseCv.trim() : current.baseCv,
+          cvFormat: typeof parsed.cvFormat === "string" ? parsed.cvFormat.trim() : current.cvFormat,
+          skills: Array.isArray(parsed.skills)
+            ? parsed.skills.filter((skill: unknown): skill is string => typeof skill === "string")
+            : current.skills,
+          ...(blockSource !== undefined ? { blocks: normalizeBlocks(blockSource) } : {}),
+          ...(parsed.portfolioLinks !== undefined
+            ? { portfolioLinks: normalizePortfolio(parsed.portfolioLinks) }
+            : {}),
+        },
+      });
+
+      return toProfileUI(updated);
+    }
+
+    case "build_draft_cv": {
+      const job = await db.job.findFirst({ where: { id: a.job_id, isDemo: false } });
+      if (!job) throw new Error("Job not found");
+      const profile = toProfileUI(await getProfile());
+      return buildDraftCv(job, profile);
+    }
+
+    case "get_intake_snippet": {
+      const origin =
+        typeof a.origin === "string" && a.origin.trim()
+          ? a.origin.trim().replace(/\/+$/, "")
+          : "https://YOUR_APP";
+      const tokenPlaceholder = "__PASTE_TOKEN_FROM_TOKEN_MANAGER__";
+
+      if (a.kind === "anchor") {
+        return `// Anchor Tab action -> POST ${origin}/api/jobs/intake
+async function captureActiveTab(tab) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => ({
+      url: location.href,
+      title: document.title,
+      innerText: document.body.innerText.slice(0, 30000),
+      jsonLd: [...document.querySelectorAll('script[type="application/ld+json"]')]
+        .map((node) => node.textContent)
+        .filter(Boolean)
+        .slice(0, 10),
+    }),
+  });
+  const res = await fetch("${origin}/api/jobs/intake", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer ${tokenPlaceholder}",
+    },
+    body: JSON.stringify(result),
+  });
+  return res.json();
+}`;
+      }
+
+      return `javascript:(async()=>{try{const j=[...document.querySelectorAll('script[type="application/ld+json"]')].map(s=>s.textContent).filter(Boolean).slice(0,10);const t=document.body.innerText.slice(0,30000);const r=await fetch('${origin}/api/jobs/intake',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer ${tokenPlaceholder}'},body:JSON.stringify({url:location.href,title:document.title,innerText:t,jsonLd:j})});const d=await r.json();alert(r.ok?'Saved to CareerOS! Fit: '+(d.fitScore??'-'):'CareerOS error: '+(d.error||r.status))}catch(e){alert('CareerOS save failed: '+e.message)}})();`;
+    }
+
+    case "load_sample_data": {
+      const { jobs, created } = await loadDemoJobs();
+      return { created, count: jobs.length, ids: jobs.map((job) => job.id) };
+    }
+
+    case "clear_sample_data": {
+      const removed = await clearDemoJobs();
+      return { removed };
+    }
   }
   throw new Error("Unknown tool " + name);
 }

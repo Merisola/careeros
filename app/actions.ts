@@ -13,6 +13,7 @@ import { isJobStatus } from "@/lib/statuses";
 import {
   KitError,
   approveKitVersion,
+  regenerateKitSection as regenerateKitSectionImpl,
   saveKitDraft,
   tailorJob,
   updateApplicationTracking,
@@ -29,6 +30,8 @@ import type {
   ApiTokenUI,
   ExperienceBlock,
   JobUI,
+  KitCv,
+  KitSection,
   KitUI,
   PortfolioLink,
   ProfileUI,
@@ -555,11 +558,12 @@ export async function saveProfileJson(json: string): Promise<ActionResult<Profil
 export async function saveKitEdits(
   jobId: number,
   edits: {
-    coverLetter: string;
-    portfolioAngle: string;
-    dm: string;
-    followUp5: string;
-    followUp12: string;
+    coverLetter?: string;
+    portfolioAngle?: string;
+    dm?: string;
+    followUp5?: string;
+    followUp12?: string;
+    cv?: KitCv;
   },
   kitId?: number,
 ): Promise<ActionResult<JobUI>> {
@@ -567,6 +571,20 @@ export async function saveKitEdits(
     const job = await saveKitDraft(jobId, edits, { kitId });
     revalidatePath("/");
     return { ok: true, data: job };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+export async function regenerateKitSection(
+  jobId: number,
+  kitId: number,
+  section: KitSection,
+): Promise<ActionResult<{ section: KitSection; cv?: KitCv; text?: string }>> {
+  try {
+    const result = await regenerateKitSectionImpl(jobId, kitId, section);
+    return { ok: true, data: result };
   } catch (error) {
     if (error instanceof KitError) return { ok: false, error: error.message };
     throw error;

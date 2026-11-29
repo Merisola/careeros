@@ -10,6 +10,7 @@ import type {
   KitCv,
   KitCvBlock,
   KitDiffEntry,
+  KitSection,
   KitSource,
   KitUI,
   ProfileUI,
@@ -726,11 +727,12 @@ function diffKit(base: Kit, edits: {
 export async function saveKitDraft(
   jobId: number,
   edits: {
-    coverLetter: string;
-    portfolioAngle: string;
-    dm: string;
-    followUp5: string;
-    followUp12: string;
+    coverLetter?: string;
+    portfolioAngle?: string;
+    dm?: string;
+    followUp5?: string;
+    followUp12?: string;
+    cv?: KitCv;
   },
   options: { kitId?: number } = {},
 ): Promise<JobUI> {
@@ -748,18 +750,23 @@ export async function saveKitDraft(
 
   const baseAnalysis = base ? normalizeAnalysis(base.analysis) : null;
   const blocks = base ? sourceBlocksFor(base, profile) : profile.experienceBlocks;
-  const cv = base ? normalizeCv(base.cv) : draftKit(job, profile).cv;
+  const cv = edits.cv
+    ? normalizeCv(edits.cv)
+    : base
+      ? normalizeCv(base.cv)
+      : draftKit(job, profile).cv;
   const errors = verifyCv(cv, blocks, { forbiddenSkills: job.missing });
   if (errors.length) throw new KitError(factLockMessage(errors));
 
   const version = nextVersion(job.kits);
   const trimmed = {
-    coverLetter: edits.coverLetter.trim(),
-    portfolioAngle: edits.portfolioAngle.trim(),
-    dm: edits.dm.trim(),
-    followUp5: edits.followUp5.trim(),
-    followUp12: edits.followUp12.trim(),
+    coverLetter: (edits.coverLetter ?? base?.coverLetter ?? "").trim(),
+    portfolioAngle: (edits.portfolioAngle ?? base?.portfolioAngle ?? "").trim(),
+    dm: (edits.dm ?? base?.dm ?? "").trim(),
+    followUp5: (edits.followUp5 ?? base?.followUp5 ?? "").trim(),
+    followUp12: (edits.followUp12 ?? base?.followUp12 ?? "").trim(),
   };
+  const cvEdited = !!edits.cv;
 
   const analysis: KitAnalysis = baseAnalysis
     ? {
@@ -773,6 +780,7 @@ export async function saveKitDraft(
           ...(base?.status === "Approved"
             ? [`This draft was created from approved kit v${base.version}. The approved version is unchanged.`]
             : []),
+          ...(cvEdited ? ["The CV was edited by hand and re-validated against the fact-lock."] : []),
         ]),
         factLock: { passed: true, retries: baseAnalysis.factLock?.retries ?? 0, verifier: "deterministic" },
         sourceBlocks: baseAnalysis.sourceBlocks?.length ? baseAnalysis.sourceBlocks : deepClone(blocks),
@@ -785,7 +793,7 @@ export async function saveKitDraft(
         mode: "manual",
         selected: [],
         omitted: [],
-        warnings: [],
+        warnings: cvEdited ? ["The CV was edited by hand and re-validated against the fact-lock."] : [],
         passed: true,
         retries: 0,
         verifier: "deterministic",
@@ -818,6 +826,62 @@ export async function saveKitDraft(
   const updated = await loadJobUIWithKits(jobId);
   if (!updated) throw new KitError("Job not found.");
   return updated;
+}
+
+/**
+ * Regenerate a single kit section without saving. Returns fresh deterministic
+ * content (the CV, or one text asset) that the studio shows for review before
+ * the user saves it as a new draft version.
+ */
+export async function regenerateKitSection(
+  jobId: number,
+  kitId: number,
+  section: KitSection,
+): Promise<{ section: KitSection; cv?: KitCv; text?: string }> {
+  const [profileRow, job] = await Promise.all([
+    getProfile(),
+    db.job.findUnique({ where: { id: jobId }, include: { kits: true } }),
+  ]);
+  if (!job) throw new KitError("Job not found.");
+  const kit = job.kits.find((item) => item.id === kitId);
+  if (!kit) throw new KitError("That kit version does not belong to this job.");
+
+  const profile = toProfileUI(profileRow);
+  const blocks = sourceBlocksFor(kit, profile);
+
+  if (section === "cv") {
+    const generated = draftKit(job, profile);
+    return { section, cv: generated.cv };
+  }
+
+  const cv = normalizeCv(kit.cv);
+  const selected = cv.blocks.flatMap((cvBlock) => {
+    const block = blocks.find((item) => item.id === cvBlock.blockId);
+    return block ? [block] : [];
+  });
+  const copy = deterministicCopy(job, profile, cv, selected);
+
+  let text: string;
+  switch (section) {
+    case "letter":
+      text = copy.coverLetter;
+      break;
+    case "portfolio":
+      text = copy.portfolioAngle;
+      break;
+    case "dm":
+      text = copy.dm;
+      break;
+    case "followUp5":
+      text = copy.followUp5;
+      break;
+    case "followUp12":
+      text = copy.followUp12;
+      break;
+    default:
+      throw new KitError("Unknown section.");
+  }
+  return { section, text };
 }
 
 export type ApplicationInput = {

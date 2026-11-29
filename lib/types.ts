@@ -84,6 +84,9 @@ export type MaterializedCv = {
   blocks: MaterializedCvBlock[];
 };
 
+/** A single regenerable kit asset. */
+export type KitSection = "cv" | "letter" | "portfolio" | "dm" | "followUp5" | "followUp12";
+
 /**
  * A self-contained CV snapshot. The header/education/section order are stored
  * here so an old kit never changes when the profile is edited later.

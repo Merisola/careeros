@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 import {
   approveKit,
+  regenerateKitSection,
   saveKitEdits,
   tailorJobKit,
   updateJobApplication,
 } from "@/app/actions";
-import type { JobUI, KitUI, ProfileUI, ToastTone } from "@/lib/types";
+import type { JobUI, KitCv, KitSection, KitUI, ProfileUI, ToastTone } from "@/lib/types";
 import { JOB_STATUSES, STATUS_STYLES } from "./constants";
 import { addDays, cn, copyText, formatDate } from "./utils";
 
@@ -74,6 +75,10 @@ export default function KitStudio({
   const [applicationUrl, setApplicationUrl] = useState(job?.applicationUrl ?? "");
   const [applicationReference, setApplicationReference] = useState(job?.applicationReference ?? "");
   const [applicationMethod, setApplicationMethod] = useState(job?.applicationMethod ?? "");
+  const [editableCv, setEditableCv] = useState<KitCv>(
+    () => job?.latestKit?.cv ?? job?.draftCv ?? { blocks: [] },
+  );
+  const [regenerating, setRegenerating] = useState<KitSection | null>(null);
 
   // Sync editable copy fields whenever the selected kit version changes.
   useEffect(() => {
@@ -84,6 +89,7 @@ export default function KitStudio({
     setDm(kit?.dm ?? "");
     setFollowUp5(kit?.followUp5 ?? "");
     setFollowUp12(kit?.followUp12 ?? "");
+    setEditableCv(kit?.cv ?? job.draftCv ?? { blocks: [] });
   }, [selectedKitId, job]);
 
   const selectedKitPre: KitUI | null = job
@@ -98,15 +104,17 @@ export default function KitStudio({
       return;
     }
     const kit = selectedKitPre ?? job.latestKit;
+    const cvEdited = !!kit && JSON.stringify(editableCv) !== JSON.stringify(kit.cv ?? null);
     const edited =
       !!kit &&
       (coverLetter !== (kit.coverLetter ?? "") ||
         portfolioAngle !== (kit.portfolioAngle ?? "") ||
         dm !== (kit.dm ?? "") ||
         followUp5 !== (kit.followUp5 ?? "") ||
-        followUp12 !== (kit.followUp12 ?? ""));
+        followUp12 !== (kit.followUp12 ?? "") ||
+        cvEdited);
     onDirtyChange(edited);
-  }, [onDirtyChange, job, selectedKitPre, coverLetter, portfolioAngle, dm, followUp5, followUp12]);
+  }, [onDirtyChange, job, selectedKitPre, coverLetter, portfolioAngle, dm, followUp5, followUp12, editableCv]);
 
   if (!job) {
     return (
@@ -135,6 +143,11 @@ export default function KitStudio({
     return block ? [{ cvBlock, block }] : [];
   });
   const skills = cv.skills?.length ? cv.skills : job.matchedSkills;
+  const editableBlocks = editableCv.blocks.flatMap((cvBlock) => {
+    const block = profile.experienceBlocks.find((item) => item.id === cvBlock.blockId);
+    return block ? [{ cvBlock, block }] : [];
+  });
+  const editableSkillsText = (editableCv.skills ?? []).join(", ");
   const fit = fitCopy(job);
   const baseDate = job.appliedAt ?? job.createdAt;
   const due5 = addDays(baseDate, 5);
@@ -167,6 +180,7 @@ export default function KitStudio({
         dm,
         followUp5,
         followUp12,
+        cv: editableCv,
       },
       selectedKit?.id,
     );
@@ -184,6 +198,60 @@ export default function KitStudio({
         ? `Approved v${selectedKit.version} is untouched; saved a new draft v${res.data.latestKit?.version}.`
         : `Saved draft v${res.data.latestKit?.version} for ${job!.company}.`,
     );
+  }
+
+  function updateCvHeadline(value: string) {
+    setEditableCv((prev) => ({ ...prev, headline: value }));
+  }
+
+  function updateCvSummary(value: string) {
+    setEditableCv((prev) => ({ ...prev, summary: value }));
+  }
+
+  function updateCvSkills(value: string) {
+    const skills = value
+      .split(",")
+      .map((skill) => skill.trim())
+      .filter(Boolean);
+    setEditableCv((prev) => ({ ...prev, skills }));
+  }
+
+  function updateCvBullet(blockId: string, src: number, text: string) {
+    setEditableCv((prev) => ({
+      ...prev,
+      blocks: prev.blocks.map((b) =>
+        b.blockId === blockId
+          ? { ...b, bullets: b.bullets.map((bt) => (bt.src === src ? { ...bt, text } : bt)) }
+          : b,
+      ),
+    }));
+  }
+
+  async function regenerateSection(section: KitSection) {
+    if (!selectedKit) {
+      showToast("Tailor a kit first.", "amber");
+      return;
+    }
+    setRegenerating(section);
+    const res = await regenerateKitSection(job!.id, selectedKit.id, section);
+    setRegenerating(null);
+
+    if (!res.ok) {
+      showToast(res.error, "amber");
+      return;
+    }
+
+    if (section === "cv" && res.data.cv) {
+      setEditableCv(res.data.cv);
+      showToast("Regenerated the CV draft. Review it, then save.");
+    } else if (res.data.text !== undefined) {
+      if (section === "letter") setCoverLetter(res.data.text);
+      else if (section === "portfolio") setPortfolioAngle(res.data.text);
+      else if (section === "dm") setDm(res.data.text);
+      else if (section === "followUp5") setFollowUp5(res.data.text);
+      else if (section === "followUp12") setFollowUp12(res.data.text);
+      showToast("Regenerated. Review it, then save.");
+    }
   }
 
   async function runTailor() {
@@ -620,16 +688,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
 
       {tab === "cv" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3 text-xs text-zinc-400 px-1">
-            <span>
-              Modular blocks automatically reordered by JD keyword weight. Single-column
-              ATS-compliant layout.
-            </span>
-            <span className="font-mono text-indigo-400 whitespace-nowrap">
-              {selectedKit
-                ? `Snapshot v${selectedKit.version} // ${selectedKit.status === "Approved" ? "Approved & locked" : "Draft (review)"}`
-                : "Draft preview // from Master Profile"}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400 px-1">
+            <span>Edit the preview below, then save. Fact-lock re-checks every bullet on save.</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-indigo-400 whitespace-nowrap">
+                {selectedKit
+                  ? `Snapshot v${selectedKit.version} // ${selectedKit.status === "Approved" ? "Approved & locked" : "Draft (review)"}`
+                  : "Draft preview // from Master Profile"}
+              </span>
+              <button
+                type="button"
+                onClick={() => regenerateSection("cv")}
+                disabled={regenerating === "cv"}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-medium flex items-center gap-1.5"
+              >
+                <i className={regenerating === "cv" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                Regenerate CV
+              </button>
+            </div>
           </div>
 
           <div
@@ -637,13 +713,16 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
             className="bg-white text-zinc-900 rounded-xl shadow-2xl max-w-4xl mx-auto p-6 sm:p-10 border border-zinc-200"
           >
             <div className="border-b-2 border-zinc-900 pb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-              <div>
+              <div className="flex-1">
                 <h2 className="text-2xl font-bold tracking-tight text-zinc-950 uppercase">
                   {profile.name} — {job.role}
                 </h2>
-                <p className="text-sm font-medium text-indigo-700 mt-0.5">
-                  {cv.headline || `${job.role} • ${profile.headline}`}
-                </p>
+                <input
+                  value={editableCv.headline ?? ""}
+                  onChange={(event) => updateCvHeadline(event.target.value)}
+                  placeholder="Headline (e.g., Senior Technical Project Manager • delivery)"
+                  className="mt-1 w-full text-sm font-medium text-indigo-700 bg-transparent border-b border-dashed border-indigo-300 focus:border-indigo-600 outline-none"
+                />
               </div>
               <div className="text-xs text-zinc-600 sm:text-right font-mono space-y-0.5">
                 {profile.contact && <div>{profile.contact}</div>}
@@ -651,36 +730,38 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
               </div>
             </div>
 
-            {(cv.summary || profile.summary) && (
-              <div className="mt-4">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1">
-                  Executive Summary
-                </h3>
-                <p className="text-xs sm:text-sm leading-relaxed text-zinc-800">
-                  {cv.summary || profile.summary}
-                </p>
-              </div>
-            )}
+            <div className="mt-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1">
+                Executive Summary
+              </h3>
+              <textarea
+                value={editableCv.summary ?? ""}
+                onChange={(event) => updateCvSummary(event.target.value)}
+                rows={3}
+                placeholder="Professional summary…"
+                className="w-full text-xs sm:text-sm leading-relaxed text-zinc-800 bg-transparent outline-none focus:bg-indigo-50/40 rounded px-1 resize-none"
+              />
+            </div>
 
-            {!!skills.length && (
-              <div className="mt-4">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
-                  Core Competencies & Technical Stack
-                </h3>
-                <div className="text-xs text-zinc-800 leading-relaxed font-medium">
-                  <span className="font-bold text-zinc-900">Matched Core Stack:</span>{" "}
-                  {skills.join(" • ")}
-                </div>
-              </div>
-            )}
+            <div className="mt-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
+                Core Competencies & Technical Stack
+              </h3>
+              <input
+                value={editableSkillsText}
+                onChange={(event) => updateCvSkills(event.target.value)}
+                placeholder="Scrum, Jira, PostgreSQL, Next.js"
+                className="w-full text-xs text-zinc-800 leading-relaxed bg-transparent border-b border-dashed border-zinc-200 focus:border-indigo-500 outline-none"
+              />
+            </div>
 
             <div className="mt-5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 border-b border-zinc-200 pb-1 mb-3">
-                Relevant Experience & Technical Projects (Ranked by Role Fit)
+                Relevant Experience & Technical Projects
               </h3>
-              {blocks.length ? (
+              {editableBlocks.length ? (
                 <div className="space-y-4">
-                  {blocks.map(({ cvBlock, block }) => (
+                  {editableBlocks.map(({ cvBlock, block }) => (
                     <div key={cvBlock.blockId}>
                       <div className="flex flex-col sm:flex-row sm:items-baseline justify-between">
                         <div className="text-xs sm:text-sm font-bold text-zinc-900">
@@ -691,9 +772,22 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                           {block.period || [block.startDate, block.endDate ?? "Present"].filter(Boolean).join(" – ")}
                         </div>
                       </div>
-                      <ul className="mt-1.5 space-y-1 list-disc list-outside ml-4 text-xs text-zinc-800 leading-relaxed">
+                      {block.summary && (
+                        <div className="mt-0.5 text-xs text-zinc-600">{block.summary}</div>
+                      )}
+                      <ul className="mt-1.5 space-y-1">
                         {cvBlock.bullets.map((bullet, index) => (
-                          <li key={index}>{bullet.text}</li>
+                          <li key={index} className="flex items-start gap-2">
+                            <span className="text-zinc-400 select-none mt-1">•</span>
+                            <textarea
+                              value={bullet.text}
+                              onChange={(event) =>
+                                updateCvBullet(cvBlock.blockId, bullet.src, event.target.value)
+                              }
+                              rows={2}
+                              className="flex-1 text-xs text-zinc-800 leading-relaxed bg-transparent outline-none focus:bg-indigo-50/40 rounded px-1 resize-y"
+                            />
+                          </li>
                         ))}
                       </ul>
                     </div>
@@ -722,6 +816,21 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
               </div>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 px-1">
+            <span className="text-[11px] text-zinc-500">
+              Edits are saved as a new draft version; the approved kit is never changed.
+            </span>
+            <button
+              type="button"
+              onClick={saveKit}
+              disabled={saving}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-medium flex items-center gap-2"
+            >
+              <i className={saving ? "ph ph-circle-notch animate-spin" : "ph-bold ph-floppy-disk"} />
+              {saving ? "Saving…" : "Save CV changes"}
+            </button>
+          </div>
         </div>
       )}
 
@@ -735,13 +844,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                   Which projects to lead with and why — saved with the kit.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => copyValue("Portfolio angle", portfolioAngle)}
-                className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1.5 transition-colors shrink-0"
-              >
-                <i className="ph ph-copy" /> Copy
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => regenerateSection("portfolio")}
+                  disabled={regenerating === "portfolio"}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5 transition-colors"
+                >
+                  <i className={regenerating === "portfolio" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                  Regenerate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyValue("Portfolio angle", portfolioAngle)}
+                  className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1.5 transition-colors"
+                >
+                  <i className="ph ph-copy" /> Copy
+                </button>
+              </div>
             </div>
             <textarea
               value={portfolioAngle}
@@ -831,13 +951,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                   Crisp, non-robotic, grounded strictly in your Master Profile.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => copyValue("Cover letter", coverLetter)}
-                className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1.5 transition-colors shrink-0"
-              >
-                <i className="ph ph-copy" /> Copy Pitch
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => regenerateSection("letter")}
+                  disabled={regenerating === "letter"}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5 transition-colors"
+                >
+                  <i className={regenerating === "letter" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                  Regenerate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyValue("Cover letter", coverLetter)}
+                  className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1.5 transition-colors"
+                >
+                  <i className="ph ph-copy" /> Copy Pitch
+                </button>
+              </div>
             </div>
             <textarea
               value={coverLetter}
@@ -855,13 +986,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                   <h3 className="text-sm font-semibold text-white">3-Sentence Hiring Manager DM</h3>
                   <p className="text-xs text-zinc-400">High-signal LinkedIn / X outreach note.</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => copyValue("LinkedIn DM", dm)}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5 transition-colors shrink-0"
-                >
-                  <i className="ph ph-copy" /> Copy DM
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => regenerateSection("dm")}
+                    disabled={regenerating === "dm"}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5 transition-colors"
+                  >
+                    <i className={regenerating === "dm" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                    Regenerate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyValue("LinkedIn DM", dm)}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5 transition-colors"
+                  >
+                    <i className="ph ph-copy" /> Copy DM
+                  </button>
+                </div>
               </div>
               <textarea
                 value={dm}
@@ -899,13 +1041,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                 </span>
                 <span className="text-xs text-zinc-400">Due: {formatDate(due5)}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => copyValue("Day-5 follow-up", followUp5)}
-                className="px-2.5 py-1 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1"
-              >
-                <i className="ph ph-copy" /> Copy Email
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => regenerateSection("followUp5")}
+                  disabled={regenerating === "followUp5"}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1"
+                >
+                  <i className={regenerating === "followUp5" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                  Regenerate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyValue("Day-5 follow-up", followUp5)}
+                  className="px-2.5 py-1 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1"
+                >
+                  <i className="ph ph-copy" /> Copy Email
+                </button>
+              </div>
             </div>
             <textarea
               value={followUp5}
@@ -938,13 +1091,24 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                 </span>
                 <span className="text-xs text-zinc-400">Due: {formatDate(due12)}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => copyValue("Day-12 follow-up", followUp12)}
-                className="px-2.5 py-1 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1"
-              >
-                <i className="ph ph-copy" /> Copy Email
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => regenerateSection("followUp12")}
+                  disabled={regenerating === "followUp12"}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1"
+                >
+                  <i className={regenerating === "followUp12" ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+                  Regenerate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyValue("Day-12 follow-up", followUp12)}
+                  className="px-2.5 py-1 rounded-lg bg-elevated hover:bg-zinc-800 border border-borderSubtle text-xs text-zinc-200 flex items-center gap-1"
+                >
+                  <i className="ph ph-copy" /> Copy Email
+                </button>
+              </div>
             </div>
             <textarea
               value={followUp12}

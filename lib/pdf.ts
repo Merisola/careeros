@@ -275,3 +275,108 @@ export async function renderCvPdf(input: {
   doc.setProducer("CareerOS");
   return doc.save();
 }
+
+/**
+ * Render a cover letter to PDF. Like the CV, the renderer only presents an
+ * already-prepared letter; the letter text comes from the kit snapshot.
+ */
+export async function renderLetterPdf(input: {
+  cv: MaterializedCv;
+  letter: string;
+  status: KitStatus;
+  job: { company: string; title: string };
+}): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const regular = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const italic = await doc.embedFont(StandardFonts.HelveticaOblique);
+
+  const name = input.cv.name || "Your Name";
+  const contact = input.cv.contact || "";
+  const site = input.cv.site || "";
+
+  let page: PDFPage = doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+  let y = PAGE_HEIGHT - MARGIN;
+
+  const newPage = () => {
+    page = doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+    y = PAGE_HEIGHT - MARGIN;
+  };
+  const ensure = (height: number) => {
+    if (y - height < BOTTOM) newPage();
+  };
+  const draw = (
+    text: string,
+    options: { font?: PDFFont; size?: number; color?: typeof INK; lineHeight?: number } = {},
+  ) => {
+    const font = options.font ?? regular;
+    const size = options.size ?? 9.5;
+    const color = options.color ?? INK;
+    const lineHeight = options.lineHeight ?? size * 1.4;
+    for (const line of wrap(text, font, size, CONTENT_WIDTH)) {
+      ensure(lineHeight);
+      if (line) page.drawText(line, { x: MARGIN, y: y - size, size, font, color });
+      y -= lineHeight;
+    }
+  };
+
+  // Letterhead
+  page.drawText(clean(name), { x: MARGIN, y: y - 18, size: 16, font: bold, color: INK });
+  y -= 22;
+  const meta = [contact, site].filter(Boolean).join("  |  ");
+  if (meta) draw(meta, { size: 8.5, color: MUTED, lineHeight: 12 });
+  y -= 6;
+  page.drawLine({
+    start: { x: MARGIN, y },
+    end: { x: PAGE_WIDTH - MARGIN, y },
+    thickness: 1.1,
+    color: INK,
+  });
+  y -= 14;
+
+  draw(new Date().toISOString().slice(0, 10), { size: 9.5, lineHeight: 14 });
+  y -= 4;
+  draw(`Re: ${input.job.title} — ${input.job.company}`, { size: 10, font: bold, lineHeight: 14 });
+  y -= 8;
+  draw("Dear Hiring Team,", { size: 9.5, lineHeight: 14 });
+  y -= 8;
+  draw(input.letter || "", { size: 9.5, lineHeight: 14 });
+  y -= 10;
+  draw("Sincerely,", { size: 9.5, lineHeight: 14 });
+  draw(name, { size: 9.5, font: bold, lineHeight: 14 });
+
+  const pages = doc.getPages();
+  pages.forEach((current, index) => {
+    const footerY = 30;
+    current.drawText(`Page ${index + 1} of ${pages.length}`, {
+      x: PAGE_WIDTH - MARGIN - 70,
+      y: footerY,
+      size: 7.5,
+      font: regular,
+      color: MUTED,
+    });
+    if (input.status === "Draft") {
+      current.drawText("DRAFT - REVIEW AND APPROVE IN CAREEROS", {
+        x: MARGIN,
+        y: footerY,
+        size: 7,
+        font: bold,
+        color: rgb(0.72, 0.32, 0.2),
+      });
+    } else {
+      current.drawText(name, {
+        x: MARGIN,
+        y: footerY,
+        size: 7,
+        font: italic,
+        color: MUTED,
+      });
+    }
+  });
+
+  doc.setTitle(`${name} - Cover Letter - ${input.job.title}`);
+  doc.setSubject(`${input.job.company} application cover letter (${input.status})`);
+  doc.setCreator("CareerOS");
+  doc.setProducer("CareerOS");
+  return doc.save();
+}

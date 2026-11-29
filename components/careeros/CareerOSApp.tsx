@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { reloadWorkspace } from "@/app/actions";
 import type {
   JobUI,
   McpToolMeta,
@@ -47,6 +48,12 @@ export default function CareerOSApp({
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
+
+  const [reloading, setReloading] = useState(false);
+  const [lastFetched, setLastFetched] = useState<string | null>(() =>
+    new Date().toISOString(),
+  );
+  const [dirty, setDirty] = useState(false);
 
   const [pomoSeconds, setPomoSeconds] = useState(POMO_TOTAL);
   const [pomoRunning, setPomoRunning] = useState(false);
@@ -137,6 +144,25 @@ export default function CareerOSApp({
     );
   }
 
+  async function handleReload() {
+    if (dirty && !window.confirm("You have unsaved edits. Reload and replace them with the server copy?")) {
+      return;
+    }
+    setReloading(true);
+    const res = await reloadWorkspace();
+    setReloading(false);
+
+    if (!res.ok) {
+      showToast(res.error, "amber");
+      return;
+    }
+    setProfile(res.data.profile);
+    setJobs(res.data.jobs);
+    setLastFetched(res.data.fetchedAt);
+    setDirty(false);
+    showToast(`Refreshed ${res.data.jobs.length} job(s) from the server.`, "indigo");
+  }
+
   function openJob(id: number) {
     setActiveJobId(id);
     setView("studio");
@@ -162,6 +188,10 @@ export default function CareerOSApp({
         profile={profile}
         pomoSeconds={pomoSeconds}
         pomoRunning={pomoRunning}
+        onReload={handleReload}
+        reloading={reloading}
+        lastFetched={lastFetched}
+        dirty={dirty}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
@@ -198,6 +228,7 @@ export default function CareerOSApp({
             onJobUpdated={handleJobUpdated}
             onBack={() => setView("vault")}
             onOpenBrain={() => setView("brain")}
+            onDirtyChange={setDirty}
           />
         )}
 

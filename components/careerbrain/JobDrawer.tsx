@@ -586,7 +586,7 @@ export default function JobDrawer({
                       return (
                         <div key={block.blockId} className="border-l border-borderSubtle pl-3">
                           <p className="text-xs font-medium text-zinc-200">
-                            {source ? `${source.role} · ${source.org}` : block.blockId}
+                            {source ? `${source.title} · ${source.employer}` : block.blockId}
                           </p>
                           <ul className="mt-1 space-y-1">
                             {block.bullets.map((bullet, index) => (

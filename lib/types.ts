@@ -8,13 +8,28 @@ export type PortfolioLink = {
   pitch: string;
 };
 
+export type VerificationStatus = "verified" | "needs-review" | "unverified";
+
+/**
+ * One real role or project. Multiple achievements belong in `bullets`; never
+ * create one block per bullet. Legacy blocks ({ role, org, period, tags }) are
+ * normalised into this shape when read.
+ */
 export type ExperienceBlock = {
   id: string;
-  role: string;
-  org: string;
-  period: string;
-  tags: string[];
+  employer: string;
+  title: string;
+  employmentType: string;
+  startDate: string;
+  endDate: string | null;
+  location: string;
+  summary: string;
   bullets: string[];
+  skills: string[];
+  source: string;
+  verification: VerificationStatus;
+  /** Legacy free-text period, kept for display when start/end are absent. */
+  period?: string;
 };
 
 export type ProfileUI = {
@@ -34,20 +49,89 @@ export type ProfileUI = {
   skills: string[];
   settings: HuntSettings;
   mcpSecret: string;
+  updatedAt: string;
 };
 
-export type KitBullet = { text: string; src?: number };
+export type KitBullet = { text: string; src: number };
 export type KitCvBlock = { blockId: string; bullets: KitBullet[] };
+
+/**
+ * A self-contained CV snapshot. The header/education/section order are stored
+ * here so an old kit never changes when the profile is edited later.
+ */
 export type KitCv = {
+  name?: string;
+  contact?: string;
+  site?: string;
+  education?: string;
   headline?: string;
   summary?: string;
   skills?: string[];
+  sectionOrder?: string[];
   blocks: KitCvBlock[];
 };
+
+export type KitSource = {
+  blockId: string;
+  src: number;
+  text: string;
+  sourceText: string;
+  employer: string;
+  title: string;
+  period: string;
+  verification: VerificationStatus;
+};
+
+export type KitBlockReason = {
+  blockId: string;
+  employer: string;
+  title: string;
+  reason: string;
+};
+
+export type KitDiffEntry = {
+  field: string;
+  before: string;
+  after: string;
+};
+
+export type KitAnalysis = {
+  generatedAt?: string;
+  generationMode?: string;
+  matchedSkills: string[];
+  missingQualifications: string[];
+  selectedBlocks: KitBlockReason[];
+  omittedBlocks: KitBlockReason[];
+  sources: KitSource[];
+  warnings: string[];
+  factLock?: {
+    passed: boolean;
+    retries: number;
+    verifier: string;
+  };
+  sourceBlocks?: ExperienceBlock[];
+  profileUpdatedAt?: string;
+  approvedSnapshotAt?: string;
+  /** The version this draft was created from (approved versions stay intact). */
+  inheritedFrom?: {
+    kitId: number;
+    version: number;
+    status: KitStatus;
+  };
+  /** Human-readable field differences against the inherited version. */
+  diff?: KitDiffEntry[];
+};
+
+export type KitStatus = "Draft" | "Approved";
 
 export type KitUI = {
   id: number;
   version: number;
+  status: KitStatus;
+  generationMode: string;
+  approvedAt: string | null;
+  warnings: string[];
+  analysis: KitAnalysis;
   cv: KitCv;
   coverLetter: string;
   portfolioAngle: string;
@@ -75,6 +159,12 @@ export type JobUI = {
   jdSummary: string;
   jdText: string;
   latestKit: KitUI | null;
+  kits: KitUI[];
+  appliedKitId: number | null;
+  appliedKitVersion: number | null;
+  applicationUrl: string;
+  applicationReference: string;
+  applicationMethod: string;
   draftCv: KitCv;
 
   // Career Brain additions

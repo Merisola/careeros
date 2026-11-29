@@ -128,14 +128,16 @@ export default function ProfileView({ profile, onEdit, showToast }: ProfileViewP
                 <div key={block.id} className="relative border-l border-borderSubtle pl-4">
                   <span className="absolute -left-[4.5px] top-1.5 h-2 w-2 rounded-full border border-indigo-400/50 bg-indigo-500/60" />
                   <div className="flex flex-wrap items-baseline justify-between gap-1">
-                    <p className="text-sm font-semibold text-zinc-100">{block.role}</p>
-                    <span className="font-mono text-[10px] text-zinc-500">{block.period}</span>
+                    <p className="text-sm font-semibold text-zinc-100">{block.title}</p>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      {block.period || [block.startDate, block.endDate ?? "Present"].filter(Boolean).join(" – ")}
+                    </span>
                   </div>
-                  <p className="text-xs text-zinc-500">{block.org}</p>
-                  {block.tags.length > 0 ? (
+                  <p className="text-xs text-zinc-500">{block.employer}</p>
+                  {block.skills.length > 0 ? (
                     <div className="mt-1.5 flex flex-wrap gap-1">
-                      {block.tags.map((tag) => (
-                        <Badge key={tag}>{tag}</Badge>
+                      {block.skills.map((skill) => (
+                        <Badge key={skill}>{skill}</Badge>
                       ))}
                     </div>
                   ) : null}

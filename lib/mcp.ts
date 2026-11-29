@@ -1,12 +1,21 @@
 import { Prisma } from "@prisma/client";
-import { db, getProfile, type Block } from "@/lib/db";
+import { db, getProfile } from "@/lib/db";
 import { clearDemoJobs, loadDemoJobs } from "@/lib/demo";
 import { extractJob } from "@/lib/extract";
 import { verifyCv } from "@/lib/guardrails";
 import { createJobDetailed, fetchJobPage, getProgress, listJobs, pendingFollowUps } from "@/lib/jobs";
 import { mergeHuntSettings } from "@/lib/settings";
 import { isJobStatus, JOB_STATUSES } from "@/lib/statuses";
-import { buildDraftCv, normalizeBlocks, normalizePortfolio, toProfileUI } from "@/lib/ui";
+import { KitError, approveKitVersion, tailorJob, updateApplicationTracking } from "@/lib/tailor";
+import {
+  buildDraftCv,
+  formatBlockPeriod,
+  normalizeBlocks,
+  normalizeCv,
+  normalizePortfolio,
+  toProfileUI,
+} from "@/lib/ui";
+import type { KitSource } from "@/lib/types";
 
 export { JOB_STATUSES } from "@/lib/statuses";
 
@@ -64,6 +73,29 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: "tailor_kit",
+    description:
+      "Generate a brand-new draft kit version for a job (CV + letter + portfolio angle + DM + follow-ups). mode = ai (recommended, falls back to a deterministic draft) or draft. The result is always a Draft that must be approved before it can be linked to an application.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "number" },
+        mode: { type: "string", enum: ["ai", "draft"] },
+      },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "approve_kit",
+    description:
+      "Approve an exact kit version for a job after review. Approval snapshots the source facts; later profile edits cannot change it.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "number" }, kit_id: { type: "number" } },
+      required: ["job_id", "kit_id"],
+    },
+  },
+  {
     name: "list_pending_followups",
     description:
       "Jobs Applied/Follow-up for at least N Addis Ababa calendar days (default 5). Demo jobs are excluded.",
@@ -74,12 +106,18 @@ export const MCP_TOOLS = [
   },
   {
     name: "update_job_status",
-    description: "Move a job through the pipeline. Setting Applied stamps the applied date.",
+    description:
+      "Move a job through the pipeline. Setting Applied requires an approved kit unless allow_without_kit is true. Optional application tracking fields record where and how it was submitted.",
     inputSchema: {
       type: "object",
       properties: {
         job_id: { type: "number" },
         status: { type: "string", enum: [...JOB_STATUSES] },
+        applied_kit_id: { type: "number" },
+        allow_without_kit: { type: "boolean" },
+        applicationUrl: str("Where the application was submitted"),
+        applicationReference: str("Submission reference / confirmation id"),
+        applicationMethod: str("company site | email | linkedin | referral | other"),
       },
       required: ["job_id", "status"],
     },
@@ -142,7 +180,7 @@ export const MCP_TOOLS = [
   {
     name: "update_job_details",
     description:
-      "Edit a saved job's fields (title, company, url, notes, contact, salary, workMode, deadline, pay, tz gap, hiresEthiopia, contractType, needsReview).",
+      "Edit a saved job's fields (title, company, url, notes, contact, salary, workMode, deadline, pay, tz gap, hiresEthiopia, contractType, needsReview) and application tracking fields.",
     inputSchema: {
       type: "object",
       properties: {
@@ -160,6 +198,12 @@ export const MCP_TOOLS = [
         hiresEthiopia: { type: "boolean" },
         contractType: str("Full-time | Part-time | Contract | Temporary | Internship | Freelance"),
         needsReview: { type: "boolean" },
+        appliedAt: str("ISO date or null"),
+        applicationUrl: str("Where the application was submitted"),
+        applicationReference: str("Submission reference / confirmation id"),
+        applicationMethod: str("company site | email | linkedin | referral | other"),
+        appliedKitId: { type: "number" },
+        allowWithoutKit: { type: "boolean" },
       },
       required: ["job_id"],
     },
@@ -239,17 +283,25 @@ export const MCP_TOOLS = [
   },
   {
     name: "add_profile_block",
-    description: "Add an experience block to the master profile.",
+    description:
+      "Add or update a structured experience block (one role with multiple bullets). Provide block_id to update an existing block.",
     inputSchema: {
       type: "object",
       properties: {
-        role: str("Project / role title"),
-        org: str("Organisation"),
-        period: str("Time period"),
-        tags: str("Comma-separated tags"),
-        bullet: str("Action + Context + Metric bullet"),
+        block_id: str("Block id from get_master_profile (omit to create)"),
+        employer: str("Employer / organisation"),
+        title: str("Job title / role"),
+        employmentType: str("Full-time | Contract | Freelance | Internship | …"),
+        startDate: str("Start date (e.g. 2023-01)"),
+        endDate: str("End date or leave blank for Present"),
+        location: str("Location / remote"),
+        summary: str("One-line role summary"),
+        bullets: { type: "array", items: { type: "string" } },
+        skills: { type: "array", items: { type: "string" } },
+        source: str("Where these facts come from"),
+        verification: { type: "string", enum: ["verified", "needs-review", "unverified"] },
       },
-      required: ["role", "bullet"],
+      required: ["title", "bullets"],
     },
   },
   {
@@ -363,21 +415,81 @@ export async function callTool(name: string, a: any): Promise<unknown> {
     case "get_job": {
       const job = await db.job.findFirst({
         where: { id: a.job_id, isDemo: false },
-        include: { kits: { orderBy: { version: "desc" }, take: 1 } },
+        include: { kits: { orderBy: { version: "desc" } } },
       });
       if (!job) throw new Error("Job not found");
       return job;
     }
 
     case "save_application_kit": {
-      const job = await db.job.findFirst({ where: { id: a.job_id, isDemo: false } });
+      const job = await db.job.findFirst({
+        where: { id: a.job_id, isDemo: false },
+        include: { kits: { orderBy: { version: "desc" } } },
+      });
       if (!job) throw new Error("Job not found");
 
-      const p = await getProfile();
-      const errors = verifyCv(a.cv, p.blocks as Block[]);
+      const profile = toProfileUI(await getProfile());
+      const cv = normalizeCv(a.cv);
+      const errors = verifyCv(cv, profile.experienceBlocks, { forbiddenSkills: job.missing });
       if (errors.length) {
         throw new Error("Fact-lock rejected the kit:\n- " + errors.join("\n- "));
       }
+
+      const selectedIds = new Set(cv.blocks.map((entry) => entry.blockId));
+      const sources: KitSource[] = cv.blocks.flatMap((entry) => {
+        const block = profile.experienceBlocks.find((item) => item.id === entry.blockId);
+        if (!block) return [];
+        return entry.bullets.flatMap((bullet) => {
+          const sourceText = block.bullets[bullet.src];
+          if (sourceText === undefined) return [];
+          return [
+            {
+              blockId: block.id,
+              src: bullet.src,
+              text: bullet.text,
+              sourceText,
+              employer: block.employer,
+              title: block.title,
+              period: formatBlockPeriod(block),
+              verification: block.verification,
+            },
+          ];
+        });
+      });
+
+      const warnings: string[] = Array.isArray(a.warnings)
+        ? a.warnings.filter((w: unknown): w is string => typeof w === "string")
+        : [];
+
+      const analysis = {
+        generatedAt: new Date().toISOString(),
+        generationMode: typeof a.generationMode === "string" ? a.generationMode : "ai",
+        matchedSkills: job.keywords,
+        missingQualifications: job.missing,
+        selectedBlocks: cv.blocks.map((entry) => {
+          const block = profile.experienceBlocks.find((item) => item.id === entry.blockId);
+          return {
+            blockId: entry.blockId,
+            employer: block?.employer ?? "",
+            title: block?.title ?? "",
+            reason: "Selected for this job description.",
+          };
+        }),
+        omittedBlocks: profile.experienceBlocks
+          .filter((block) => !selectedIds.has(block.id))
+          .map((block) => ({
+            blockId: block.id,
+            employer: block.employer,
+            title: block.title,
+            reason: "Left out to keep the CV focused.",
+          })),
+        sources,
+        warnings,
+        factLock: { passed: true, retries: 0, verifier: "deterministic" },
+        sourceBlocks: profile.experienceBlocks,
+        profileUpdatedAt: profile.updatedAt,
+      };
+
       const last = await db.kit.findFirst({
         where: { jobId: a.job_id },
         orderBy: { version: "desc" },
@@ -386,12 +498,16 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         data: {
           jobId: a.job_id,
           version: (last?.version ?? 0) + 1,
-          cv: a.cv,
-          coverLetter: a.coverLetter ?? "",
-          portfolioAngle: a.portfolioAngle ?? "",
-          dm: a.dm ?? "",
-          followUp5: a.followUp5 ?? "",
-          followUp12: a.followUp12 ?? "",
+          status: "Draft",
+          generationMode: analysis.generationMode,
+          warnings,
+          analysis: analysis as unknown as Prisma.InputJsonValue,
+          cv: cv as unknown as Prisma.InputJsonValue,
+          coverLetter: typeof a.coverLetter === "string" ? a.coverLetter : "",
+          portfolioAngle: typeof a.portfolioAngle === "string" ? a.portfolioAngle : "",
+          dm: typeof a.dm === "string" ? a.dm : "",
+          followUp5: typeof a.followUp5 === "string" ? a.followUp5 : "",
+          followUp12: typeof a.followUp12 === "string" ? a.followUp12 : "",
         },
       });
       // Only the first save moves Saved -> Tailored. Every save is a new version.
@@ -399,7 +515,22 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         where: { id: a.job_id, status: "Saved", isDemo: false },
         data: { status: "Tailored" },
       });
-      return { kit_id: kit.id, version: kit.version };
+      return { kit_id: kit.id, version: kit.version, status: kit.status };
+    }
+
+    case "tailor_kit": {
+      const result = await tailorJob(a.job_id, { mode: a.mode === "draft" ? "draft" : "ai" });
+      return {
+        kit_id: result.kit.id,
+        version: result.kit.version,
+        status: result.kit.status,
+        job: result.job,
+      };
+    }
+
+    case "approve_kit": {
+      const job = await approveKitVersion(a.job_id, a.kit_id);
+      return { job_id: a.job_id, kit_id: a.kit_id, job };
     }
 
     case "list_pending_followups": {
@@ -417,21 +548,30 @@ export async function callTool(name: string, a: any): Promise<unknown> {
 
     case "update_job_status": {
       if (!isJobStatus(a.status)) throw new Error("Invalid status");
-      const existing = await db.job.findFirst({
-        where: { id: a.job_id, isDemo: false },
-        select: { appliedAt: true },
-      });
-      if (!existing) throw new Error("Job not found");
-      return db.job.update({
-        where: { id: a.job_id },
-        data: {
+      try {
+        const job = await updateApplicationTracking(a.job_id, {
           status: a.status,
-          ...(a.status === "Applied" && !existing.appliedAt
-            ? { appliedAt: new Date() }
+          ...(a.applied_kit_id !== undefined ? { appliedKitId: a.applied_kit_id } : {}),
+          ...(a.allow_without_kit !== undefined ? { allowWithoutKit: !!a.allow_without_kit } : {}),
+          ...(a.applicationUrl !== undefined ? { applicationUrl: String(a.applicationUrl) } : {}),
+          ...(a.applicationReference !== undefined
+            ? { applicationReference: String(a.applicationReference) }
             : {}),
-        },
-        select: { id: true, status: true, appliedAt: true },
-      });
+          ...(a.applicationMethod !== undefined ? { applicationMethod: String(a.applicationMethod) } : {}),
+        });
+        return {
+          id: job.id,
+          status: job.status,
+          appliedAt: job.appliedAt,
+          appliedKitId: job.appliedKitId,
+          applicationUrl: job.applicationUrl,
+          applicationReference: job.applicationReference,
+          applicationMethod: job.applicationMethod,
+        };
+      } catch (error) {
+        if (error instanceof KitError) throw new Error(error.message);
+        throw error;
+      }
     }
 
     case "set_goal": {
@@ -476,6 +616,18 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         deadline: job.deadline?.toISOString() ?? null,
         notes: job.notes,
         latestKitVersion: job.kits[0]?.version ?? null,
+        appliedKitId: job.appliedKitId,
+        applicationUrl: job.applicationUrl,
+        applicationReference: job.applicationReference,
+        applicationMethod: job.applicationMethod,
+        kits: job.kits.map((kit) => ({
+          id: kit.id,
+          version: kit.version,
+          status: kit.status,
+          generationMode: kit.generationMode,
+          approvedAt: kit.approvedAt?.toISOString() ?? null,
+          warnings: kit.warnings,
+        })),
       }));
     }
 
@@ -624,11 +776,56 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         }
       }
 
-      if (Object.keys(data).length === 0) throw new Error("No fields to update");
+      const applicationPatch: Parameters<typeof updateApplicationTracking>[1] = {};
+      let hasApplication = false;
+      for (const field of ["applicationUrl", "applicationReference", "applicationMethod"] as const) {
+        if (a[field] !== undefined) {
+          if (typeof a[field] !== "string") throw new Error(`${field} must be a string`);
+          applicationPatch[field] = a[field] as string;
+          hasApplication = true;
+        }
+      }
+      if (a.appliedAt !== undefined) {
+        if (a.appliedAt === null) applicationPatch.appliedAt = null;
+        else if (typeof a.appliedAt === "string" && Number.isFinite(new Date(a.appliedAt).getTime())) {
+          applicationPatch.appliedAt = new Date(a.appliedAt);
+        } else {
+          throw new Error("appliedAt must be an ISO date or null");
+        }
+        hasApplication = true;
+      }
+      if (a.appliedKitId !== undefined) {
+        if (a.appliedKitId !== null && (typeof a.appliedKitId !== "number" || !Number.isInteger(a.appliedKitId))) {
+          throw new Error("appliedKitId must be an integer or null");
+        }
+        applicationPatch.appliedKitId = a.appliedKitId;
+        hasApplication = true;
+      }
+      if (a.allowWithoutKit !== undefined) {
+        if (typeof a.allowWithoutKit !== "boolean") throw new Error("allowWithoutKit must be a boolean");
+        applicationPatch.allowWithoutKit = a.allowWithoutKit;
+      }
 
-      return db.job.update({
-        where: { id: a.job_id },
-        data: data as Prisma.JobUpdateInput,
+      if (Object.keys(data).length === 0 && !hasApplication) throw new Error("No fields to update");
+
+      if (Object.keys(data).length) {
+        await db.job.update({
+          where: { id: a.job_id },
+          data: data as Prisma.JobUpdateInput,
+        });
+      }
+      if (hasApplication) {
+        try {
+          await updateApplicationTracking(a.job_id, applicationPatch);
+        } catch (error) {
+          if (error instanceof KitError) throw new Error(error.message);
+          throw error;
+        }
+      }
+
+      return db.job.findFirst({
+        where: { id: a.job_id, isDemo: false },
+        include: { kits: { orderBy: { version: "desc" } } },
       });
     }
 
@@ -698,42 +895,64 @@ export async function callTool(name: string, a: any): Promise<unknown> {
     }
 
     case "add_profile_block": {
-      const role = String(a.role ?? "").trim();
-      const bullet = String(a.bullet ?? "").trim();
-      if (!role || !bullet) {
-        throw new Error("Enter both a project/role title and an Action + Context + Metric bullet.");
+      const title = String(a.title ?? "").trim();
+      const bullets: string[] = Array.isArray(a.bullets)
+        ? (a.bullets as unknown[])
+            .filter((b: unknown): b is string => typeof b === "string")
+            .map((b) => b.replace(/^[-•*]\s*/, "").trim())
+            .filter(Boolean)
+        : String(a.bullets ?? "")
+            .split("\n")
+            .map((b) => b.replace(/^[-•*]\s*/, "").trim())
+            .filter(Boolean);
+      if (!title || !bullets.length) {
+        throw new Error("Enter a job title and at least one achievement bullet.");
       }
 
       const current = await getProfile();
       const blocks = normalizeBlocks(current.blocks);
       const slug =
-        role
+        `${String(a.employer ?? "")}-${title}`
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "")
-          .slice(0, 18) || "block";
-      const id = `exp-${slug}-${Date.now().toString(36).slice(-4)}`;
+          .slice(0, 24) || "role";
+      const id = String(a.block_id ?? "").trim() || `exp-${slug}-${Date.now().toString(36).slice(-4)}`;
 
-      const tagInput: unknown[] = Array.isArray(a.tags)
-        ? a.tags
-        : String(a.tags ?? "").split(",");
-      const tags = tagInput
-        .filter((tag): tag is string => typeof tag === "string")
-        .map((tag) => tag.trim())
+      const skillInput: unknown[] = Array.isArray(a.skills)
+        ? a.skills
+        : String(a.skills ?? "").split(",");
+      const skills = skillInput
+        .filter((skill): skill is string => typeof skill === "string")
+        .map((skill) => skill.trim())
         .filter(Boolean);
 
-      const block = {
-        id,
-        role,
-        org: String(a.org ?? "").trim() || "Verified Master Block",
-        period: String(a.period ?? "").trim() || String(new Date().getFullYear()),
-        tags,
-        bullets: [bullet],
-      };
+      const normalized = normalizeBlocks([
+        {
+          id,
+          employer: String(a.employer ?? "").trim(),
+          title,
+          employmentType: String(a.employmentType ?? "").trim(),
+          startDate: String(a.startDate ?? "").trim(),
+          endDate: a.endDate ? String(a.endDate).trim() : null,
+          location: String(a.location ?? "").trim(),
+          summary: String(a.summary ?? "").trim(),
+          bullets,
+          skills,
+          source: String(a.source ?? "manual").trim(),
+          verification: a.verification ?? "needs-review",
+        },
+      ]);
+      const block = normalized[0];
+      if (!block) throw new Error("Could not normalise the experience block.");
+
+      const index = blocks.findIndex((item) => item.id === block.id);
+      const next =
+        index >= 0 ? blocks.map((item) => (item.id === block.id ? block : item)) : [block, ...blocks];
 
       const updated = await db.profile.update({
         where: { handle: current.handle },
-        data: { blocks: [block, ...blocks] },
+        data: { blocks: next },
       });
       return toProfileUI(updated);
     }

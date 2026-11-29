@@ -1,5 +1,5 @@
 import { Prisma, type Job, type Kit } from "@prisma/client";
-import { db, getProfile, type Block } from "./db";
+import { db, getProfile } from "./db";
 import { addisDaysBetween } from "./dates";
 import { dedupeKeyForUrl } from "./dedupe";
 import { extractJob, type ClipperPayload, type ExtractionResult } from "./extract";
@@ -9,6 +9,7 @@ import { isJobStatus } from "./statuses";
 import { assertPublicUrl, safeFetchText } from "./ssrf";
 import { computeProgress } from "./progress";
 import { parseHuntSettings } from "./settings";
+import { normalizeBlocks } from "./ui";
 
 export type CreateJobInput = {
   url?: string;
@@ -35,10 +36,10 @@ export type CreateJobInput = {
 export type CreateJobResult = { job: Job; duplicate: boolean };
 
 export function profileTags(profile: { blocks: unknown; skills?: string[] }): string[] {
-  const blocks = Array.isArray(profile.blocks) ? (profile.blocks as Block[]) : [];
+  const blocks = normalizeBlocks(profile.blocks);
   return [
     ...new Set([
-      ...blocks.flatMap((block) => (Array.isArray(block?.tags) ? block.tags : [])),
+      ...blocks.flatMap((block) => block.skills),
       ...(Array.isArray(profile.skills) ? profile.skills : []),
     ]),
   ].filter(Boolean);
@@ -221,7 +222,7 @@ export async function listJobs(
   return db.job.findMany({
     where: options.includeDemo ? {} : { isDemo: false },
     orderBy: { createdAt: "desc" },
-    include: { kits: { orderBy: { version: "desc" }, take: 1 } },
+    include: { kits: { orderBy: { version: "desc" } } },
   });
 }
 

@@ -6,16 +6,24 @@ import type {
   ApiTokenUI,
   ExperienceBlock,
   JobUI,
+  KitAnalysis,
   KitCv,
   KitCvBlock,
   KitUI,
   PortfolioLink,
   ProfileUI,
+  VerificationStatus,
 } from "./types";
 
 const asString = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
 const asStringArray = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+
+const VERIFICATION: VerificationStatus[] = ["verified", "needs-review", "unverified"];
+
+function normalizeVerification(v: unknown): VerificationStatus {
+  return VERIFICATION.includes(v as VerificationStatus) ? (v as VerificationStatus) : "needs-review";
+}
 
 export function normalizeBlocks(v: unknown): ExperienceBlock[] {
   if (!Array.isArray(v)) return [];
@@ -24,17 +32,37 @@ export function normalizeBlocks(v: unknown): ExperienceBlock[] {
     const b = raw as Record<string, unknown>;
     const bullets = asStringArray(b.bullets);
     if (!bullets.length) return [];
+
+    const startDate = asString(b.startDate);
+    const endDate = b.endDate === null ? null : asString(b.endDate);
+    const period = asString(b.period);
+
     return [
       {
         id: asString(b.id) || `exp-${i + 1}`,
-        role: asString(b.role, "Role"),
-        org: asString(b.org),
-        period: asString(b.period),
-        tags: asStringArray(b.tags),
+        employer: asString(b.employer) || asString(b.org),
+        title: asString(b.title) || asString(b.role, "Role"),
+        employmentType: asString(b.employmentType),
+        startDate,
+        endDate,
+        location: asString(b.location),
+        summary: asString(b.summary),
         bullets,
+        skills: asStringArray(b.skills).length ? asStringArray(b.skills) : asStringArray(b.tags),
+        source: asString(b.source),
+        verification: normalizeVerification(b.verification),
+        ...(period ? { period } : {}),
       },
     ];
   });
+}
+
+export function formatBlockPeriod(block: ExperienceBlock): string {
+  if (block.startDate || block.endDate) {
+    const end = block.endDate === null ? "Present" : block.endDate;
+    return [block.startDate, end].filter(Boolean).join(" – ");
+  }
+  return block.period ?? "";
 }
 
 export function normalizePortfolio(v: unknown): PortfolioLink[] {
@@ -70,7 +98,7 @@ export function normalizeCv(v: unknown): KitCv {
               const bullet = x as Record<string, unknown>;
               const text = asString(bullet.text);
               if (!text) return [];
-              return [{ text, src: typeof bullet.src === "number" ? bullet.src : undefined }];
+              return [{ text, src: typeof bullet.src === "number" ? bullet.src : -1 }];
             })
           : [];
         return [{ blockId, bullets }];
@@ -78,10 +106,104 @@ export function normalizeCv(v: unknown): KitCv {
     : [];
 
   return {
+    name: asString(raw.name) || undefined,
+    contact: asString(raw.contact) || undefined,
+    site: asString(raw.site) || undefined,
+    education: asString(raw.education) || undefined,
     headline: asString(raw.headline) || undefined,
     summary: asString(raw.summary) || undefined,
     skills: asStringArray(raw.skills),
+    sectionOrder: asStringArray(raw.sectionOrder),
     blocks,
+  };
+}
+
+export function normalizeAnalysis(v: unknown): KitAnalysis {
+  const raw = (v ?? {}) as Record<string, unknown>;
+  const reasons = (value: unknown) =>
+    Array.isArray(value)
+      ? value.flatMap((entry) => {
+          if (!entry || typeof entry !== "object") return [];
+          const item = entry as Record<string, unknown>;
+          const blockId = asString(item.blockId);
+          if (!blockId) return [];
+          return [
+            {
+              blockId,
+              employer: asString(item.employer),
+              title: asString(item.title),
+              reason: asString(item.reason),
+            },
+          ];
+        })
+      : [];
+
+  const sources = Array.isArray(raw.sources)
+    ? raw.sources.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        const blockId = asString(item.blockId);
+        const src = typeof item.src === "number" ? item.src : -1;
+        if (!blockId) return [];
+        return [
+          {
+            blockId,
+            src,
+            text: asString(item.text),
+            sourceText: asString(item.sourceText),
+            employer: asString(item.employer),
+            title: asString(item.title),
+            period: asString(item.period),
+            verification: normalizeVerification(item.verification),
+          },
+        ];
+      })
+    : [];
+
+  const factLockRaw = (raw.factLock ?? {}) as Record<string, unknown>;
+  const inheritedRaw =
+    raw.inheritedFrom && typeof raw.inheritedFrom === "object"
+      ? (raw.inheritedFrom as Record<string, unknown>)
+      : null;
+  const inheritedFrom =
+    inheritedRaw && typeof inheritedRaw.kitId === "number" && typeof inheritedRaw.version === "number"
+      ? {
+          kitId: inheritedRaw.kitId,
+          version: inheritedRaw.version,
+          status: (inheritedRaw.status === "Approved" ? "Approved" : "Draft") as
+            | "Approved"
+            | "Draft",
+        }
+      : undefined;
+  const diff = Array.isArray(raw.diff)
+    ? raw.diff.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        const field = asString(item.field);
+        if (!field) return [];
+        return [{ field, before: asString(item.before), after: asString(item.after) }];
+      })
+    : undefined;
+
+  return {
+    generatedAt: asString(raw.generatedAt) || undefined,
+    generationMode: asString(raw.generationMode) || undefined,
+    matchedSkills: asStringArray(raw.matchedSkills),
+    missingQualifications: asStringArray(raw.missingQualifications),
+    selectedBlocks: reasons(raw.selectedBlocks),
+    omittedBlocks: reasons(raw.omittedBlocks),
+    sources,
+    warnings: asStringArray(raw.warnings),
+    factLock: {
+      passed: factLockRaw.passed === true,
+      retries: typeof factLockRaw.retries === "number" ? factLockRaw.retries : 0,
+      verifier: asString(factLockRaw.verifier, "none"),
+    },
+    sourceBlocks: normalizeBlocks(raw.sourceBlocks),
+    profileUpdatedAt: asString(raw.profileUpdatedAt) || undefined,
+    approvedSnapshotAt: asString(raw.approvedSnapshotAt) || undefined,
+    inheritedFrom,
+    diff,
   };
 }
 
@@ -103,6 +225,7 @@ export function toProfileUI(p: Profile): ProfileUI {
     skills: Array.isArray(p.skills) ? p.skills : [],
     settings: parseHuntSettings(p.settings),
     mcpSecret: p.mcpSecret ?? "",
+    updatedAt: p.updatedAt.toISOString(),
   };
 }
 
@@ -122,6 +245,11 @@ export function toKitUI(kit: Kit): KitUI {
   return {
     id: kit.id,
     version: kit.version,
+    status: kit.status === "Approved" ? "Approved" : "Draft",
+    generationMode: kit.generationMode,
+    approvedAt: kit.approvedAt?.toISOString() ?? null,
+    warnings: Array.isArray(kit.warnings) ? kit.warnings : [],
+    analysis: normalizeAnalysis(kit.analysis),
     cv: normalizeCv(kit.cv),
     coverLetter: kit.coverLetter,
     portfolioAngle: kit.portfolioAngle,
@@ -133,7 +261,7 @@ export function toKitUI(kit: Kit): KitUI {
 }
 
 function blockRelevance(block: ExperienceBlock, terms: string[]): number {
-  const haystack = `${block.role} ${block.org} ${block.tags.join(" ")} ${block.bullets.join(" ")}`.toLowerCase();
+  const haystack = `${block.title} ${block.employer} ${block.summary} ${block.skills.join(" ")} ${block.bullets.join(" ")}`.toLowerCase();
   return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0);
 }
 
@@ -149,15 +277,23 @@ function buildCv(title: string, keywords: string[], profile: ProfileUI): KitCv {
   const skills = Array.from(
     new Set([
       ...keywords,
-      ...profile.experienceBlocks.flatMap((block) => block.tags),
+      ...profile.experienceBlocks.flatMap((block) => block.skills),
       ...profile.skills,
     ]),
   ).slice(0, 16);
 
   return {
+    name: profile.name,
+    contact: profile.contact,
+    site: profile.site,
+    education: profile.education,
     headline: [title, profile.headline].filter(Boolean).join(" • "),
     summary: profile.summary,
     skills,
+    sectionOrder: profile.cvFormat
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
     blocks: ordered.map((block) => ({
       blockId: block.id,
       bullets: block.bullets.map((text, src) => ({ text, src })),
@@ -178,7 +314,9 @@ export function toJobUI(
   profile: ProfileUI,
   now = new Date(),
 ): JobUI {
-  const latestKit = job.kits[0] ? toKitUI(job.kits[0]) : null;
+  const kits = job.kits.map(toKitUI);
+  const latestKit = kits[0] ?? null;
+  const appliedKit = kits.find((kit) => kit.id === job.appliedKitId) ?? null;
   const jdSummary = job.jdText.replace(/\s+/g, " ").trim();
   const daysSinceApplied = job.appliedAt ? addisDaysBetween(job.appliedAt, now) : 0;
   const followUpDue =
@@ -217,6 +355,12 @@ export function toJobUI(
     jdSummary: jdSummary.slice(0, 180) + (jdSummary.length > 180 ? "…" : ""),
     jdText: job.jdText,
     latestKit,
+    kits,
+    appliedKitId: job.appliedKitId ?? null,
+    appliedKitVersion: appliedKit?.version ?? null,
+    applicationUrl: job.applicationUrl,
+    applicationReference: job.applicationReference,
+    applicationMethod: job.applicationMethod,
     draftCv: buildDraftCv(job, profile),
 
     contact: job.contact,

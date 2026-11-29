@@ -3,14 +3,14 @@ import { requireApiAuth } from "@/lib/auth";
 import { db, getProfile } from "@/lib/db";
 import { readJsonBody } from "@/lib/http";
 import { mergeHuntSettings } from "@/lib/settings";
-import { toProfileUI } from "@/lib/ui";
+import { normalizeBlocks, normalizePortfolio, toProfileUI } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
 
 /**
  * REST access to the master profile so the vanilla-JS Career Brain UI can
- * load/save name, base CV, format, skills, goal and dealbreakers without the
- * React server actions.
+ * load/save identity, structured experience blocks, portfolio links, skills,
+ * goal and dealbreakers without the React server actions.
  */
 export async function GET(req: NextRequest) {
   const auth = await requireApiAuth(req, "jobs:read");
@@ -31,18 +31,56 @@ export async function PUT(req: NextRequest) {
   const current = await getProfile();
   const data: Record<string, unknown> = {};
 
-  if (typeof body.name === "string") data.name = body.name.trim() || "Your Name";
-  if (typeof body.baseCv === "string") data.baseCv = body.baseCv;
-  if (typeof body.cvFormat === "string") data.cvFormat = body.cvFormat;
+  const stringFields = [
+    "name",
+    "headline",
+    "contact",
+    "site",
+    "summary",
+    "education",
+    "workModePreference",
+    "targetCompensation",
+    "baseCv",
+    "cvFormat",
+  ] as const;
+  for (const field of stringFields) {
+    if (typeof body[field] === "string") {
+      data[field] = field === "name" ? body[field].trim() || "Your Name" : body[field].trim();
+    }
+  }
+
   if (Array.isArray(body.skills)) {
     data.skills = [
       ...new Set(
         body.skills
           .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-          .map((s) => s.trim().toLowerCase()),
+          .map((s) => s.trim()),
       ),
     ];
   }
+
+  const blockSource = body.experienceBlocks ?? body.blocks;
+  if (blockSource !== undefined) {
+    if (!Array.isArray(blockSource)) {
+      return NextResponse.json({ error: "experienceBlocks must be an array" }, { status: 400 });
+    }
+    const blocks = normalizeBlocks(blockSource);
+    if (blocks.length !== blockSource.length) {
+      return NextResponse.json(
+        { error: "Every experience block needs a title and at least one bullet." },
+        { status: 400 },
+      );
+    }
+    data.blocks = blocks;
+  }
+
+  if (body.portfolioLinks !== undefined) {
+    if (!Array.isArray(body.portfolioLinks)) {
+      return NextResponse.json({ error: "portfolioLinks must be an array" }, { status: 400 });
+    }
+    data.portfolioLinks = normalizePortfolio(body.portfolioLinks);
+  }
+
   if (body.settings !== undefined) {
     data.settings = mergeHuntSettings(current.settings, body.settings);
   }

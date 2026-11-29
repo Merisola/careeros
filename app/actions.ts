@@ -6,16 +6,20 @@ import { headers } from "next/headers";
 import { db, getProfile } from "@/lib/db";
 import { clearDemoJobs, loadDemoJobs } from "@/lib/demo";
 import { extractJob } from "@/lib/extract";
-import { verifyCv } from "@/lib/guardrails";
 import { createJobDetailed, fetchJobPage } from "@/lib/jobs";
 import { handleRpc } from "@/lib/mcp";
 import { mergeHuntSettings } from "@/lib/settings";
 import { isJobStatus } from "@/lib/statuses";
+import {
+  KitError,
+  approveKitVersion,
+  saveKitDraft,
+  tailorJob,
+  updateApplicationTracking,
+} from "@/lib/tailor";
 import { generateApiToken, normalizeScopes } from "@/lib/tokens";
 import {
-  buildDraftCv,
   normalizeBlocks,
-  normalizeCv,
   normalizePortfolio,
   toApiTokenUI,
   toJobUI,
@@ -23,9 +27,12 @@ import {
 } from "@/lib/ui";
 import type {
   ApiTokenUI,
+  ExperienceBlock,
   JobUI,
+  KitUI,
   PortfolioLink,
   ProfileUI,
+  VerificationStatus,
 } from "@/lib/types";
 
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -37,10 +44,30 @@ async function loadProfileUI(): Promise<ProfileUI> {
 async function loadJobUI(id: number): Promise<JobUI | null> {
   const job = await db.job.findUnique({
     where: { id },
-    include: { kits: { orderBy: { version: "desc" }, take: 1 } },
+    include: { kits: { orderBy: { version: "desc" } } },
   });
   if (!job) return null;
   return toJobUI(job, await loadProfileUI());
+}
+
+/** Refresh the whole workspace without a browser reload. */
+export async function reloadWorkspace(): Promise<
+  ActionResult<{ profile: ProfileUI; jobs: JobUI[]; fetchedAt: string }>
+> {
+  const profile = await loadProfileUI();
+  const rows = await db.job.findMany({
+    where: { isDemo: false },
+    orderBy: { createdAt: "desc" },
+    include: { kits: { orderBy: { version: "desc" } } },
+  });
+  return {
+    ok: true,
+    data: {
+      profile,
+      jobs: rows.map((job) => toJobUI(job, profile)),
+      fetchedAt: new Date().toISOString(),
+    },
+  };
 }
 
 export async function ingestJob(input: {
@@ -175,28 +202,28 @@ export async function ingestCapturedTab(input: {
 export async function updateJobStatus(
   jobId: number,
   status: string,
+  options: { allowWithoutKit?: boolean; appliedKitId?: number } = {},
 ): Promise<ActionResult<JobUI>> {
   if (!isJobStatus(status)) {
     return { ok: false, error: "Invalid status." };
   }
 
-  const existing = await db.job.findUnique({
-    where: { id: jobId },
-    select: { appliedAt: true },
-  });
-  if (!existing) return { ok: false, error: "Job not found." };
-
-  await db.job.update({
-    where: { id: jobId },
-    data: {
+  try {
+    const job = await updateApplicationTracking(jobId, {
       status,
-      ...(status === "Applied" && !existing.appliedAt ? { appliedAt: new Date() } : {}),
-    },
-  });
-
-  revalidatePath("/");
-  const job = await loadJobUI(jobId);
-  return job ? { ok: true, data: job } : { ok: false, error: "Job not found." };
+      ...(status === "Applied"
+        ? {
+            allowWithoutKit: options.allowWithoutKit,
+            ...(options.appliedKitId !== undefined ? { appliedKitId: options.appliedKitId } : {}),
+          }
+        : {}),
+    });
+    revalidatePath("/");
+    return { ok: true, data: job };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 export async function updateJobDetails(
@@ -212,14 +239,37 @@ export async function updateJobDetails(
     needsReview?: boolean;
     salary?: string;
     workMode?: string;
+    applicationUrl?: string;
+    applicationReference?: string;
+    applicationMethod?: string;
+    appliedAt?: string | null;
+    appliedKitId?: number | null;
+    allowWithoutKit?: boolean;
   },
 ): Promise<ActionResult<JobUI>> {
   const data: Record<string, unknown> = {};
 
-  for (const field of ["contact", "notes", "salary", "workMode"] as const) {
+  for (const field of [
+    "contact",
+    "notes",
+    "salary",
+    "workMode",
+    "applicationUrl",
+    "applicationReference",
+    "applicationMethod",
+  ] as const) {
     if (patch[field] !== undefined) data[field] = String(patch[field]).trim();
   }
   if (patch.needsReview !== undefined) data.needsReview = !!patch.needsReview;
+  if (patch.appliedAt !== undefined) {
+    if (patch.appliedAt === null || patch.appliedAt === "") data.appliedAt = null;
+    else {
+      const date = new Date(patch.appliedAt);
+      if (!Number.isFinite(date.getTime())) return { ok: false, error: "Invalid applied date." };
+      data.appliedAt = date;
+    }
+  }
+  if (patch.appliedKitId !== undefined) data.appliedKitId = patch.appliedKitId;
   if (patch.payUsdMonth !== undefined) {
     if (patch.payUsdMonth !== null && (!Number.isInteger(patch.payUsdMonth) || patch.payUsdMonth < 0)) {
       return { ok: false, error: "Monthly pay must be a non-negative integer or blank." };
@@ -243,17 +293,36 @@ export async function updateJobDetails(
     }
   }
 
-  if (Object.keys(data).length === 0) {
+  if (Object.keys(data).length === 0 && patch.appliedKitId === undefined) {
     return { ok: false, error: "Nothing to update." };
   }
 
   const existing = await db.job.findUnique({ where: { id: jobId }, select: { id: true } });
   if (!existing) return { ok: false, error: "Job not found." };
 
-  await db.job.update({
-    where: { id: jobId },
-    data: data as Prisma.JobUpdateInput,
-  });
+  const appliedAt = data.appliedAt as Date | null | undefined;
+  delete data.appliedAt;
+  delete data.appliedKitId;
+
+  if (Object.keys(data).length) {
+    await db.job.update({
+      where: { id: jobId },
+      data: data as Prisma.JobUpdateInput,
+    });
+  }
+
+  if (appliedAt !== undefined || patch.appliedKitId !== undefined) {
+    try {
+      await updateApplicationTracking(jobId, {
+        ...(appliedAt !== undefined ? { appliedAt } : {}),
+        ...(patch.appliedKitId !== undefined ? { appliedKitId: patch.appliedKitId } : {}),
+        allowWithoutKit: patch.allowWithoutKit,
+      });
+    } catch (error) {
+      if (error instanceof KitError) return { ok: false, error: error.message };
+      throw error;
+    }
+  }
 
   revalidatePath("/");
   const job = await loadJobUI(jobId);
@@ -322,48 +391,97 @@ export async function savePortfolioLinks(links: PortfolioLink[]): Promise<Action
   return { ok: true, data: toProfileUI(updated) };
 }
 
-export async function addProfileBlock(input: {
-  role: string;
-  org: string;
-  period: string;
-  tags: string;
-  bullet: string;
-}): Promise<ActionResult<ProfileUI>> {
-  const role = input.role.trim();
-  const bullet = input.bullet.trim();
-  if (!role || !bullet) {
-    return { ok: false, error: "Enter both a project/role title and an Action + Context + Metric bullet." };
+export type ExperienceBlockInput = {
+  id?: string;
+  employer?: string;
+  title: string;
+  employmentType?: string;
+  startDate?: string;
+  endDate?: string | null;
+  location?: string;
+  summary?: string;
+  bullets: string[] | string;
+  skills?: string[] | string;
+  source?: string;
+  verification?: VerificationStatus;
+};
+
+function toSkillList(value: string[] | string | undefined): string[] {
+  if (Array.isArray(value)) return value.map((item) => item.trim()).filter(Boolean);
+  return String(value ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function toBulletList(value: string[] | string | undefined): string[] {
+  if (Array.isArray(value)) return value.map((item) => item.trim()).filter(Boolean);
+  return String(value ?? "")
+    .split("\n")
+    .map((item) => item.replace(/^[-•*]\s*/, "").trim())
+    .filter(Boolean);
+}
+
+function blockFromInput(input: ExperienceBlockInput): ExperienceBlock | null {
+  const title = (input.title ?? "").trim();
+  const bullets = toBulletList(input.bullets);
+  if (!title || !bullets.length) return null;
+
+  const slug =
+    `${input.employer ?? ""}-${title}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 24) || "role";
+  const id = input.id?.trim() || `exp-${slug}-${Date.now().toString(36).slice(-4)}`;
+
+  const blocks = normalizeBlocks([
+    {
+      id,
+      employer: input.employer ?? "",
+      title,
+      employmentType: input.employmentType ?? "",
+      startDate: input.startDate ?? "",
+      endDate: input.endDate ? input.endDate : null,
+      location: input.location ?? "",
+      summary: input.summary ?? "",
+      bullets,
+      skills: toSkillList(input.skills),
+      source: input.source ?? "manual",
+      verification: input.verification ?? "needs-review",
+    },
+  ]);
+
+  return blocks[0] ?? null;
+}
+
+/** Create a structured role, or update it in place when input.id exists. */
+export async function saveExperienceBlock(
+  input: ExperienceBlockInput,
+): Promise<ActionResult<ProfileUI>> {
+  const block = blockFromInput(input);
+  if (!block) {
+    return { ok: false, error: "Enter a job title and at least one achievement bullet." };
   }
 
   const current = await getProfile();
   const blocks = normalizeBlocks(current.blocks);
-  const slug =
-    role
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 18) || "block";
-  const id = `exp-${slug}-${Date.now().toString(36).slice(-4)}`;
-
-  const block = {
-    id,
-    role,
-    org: input.org.trim() || "Verified Master Block",
-    period: input.period.trim() || String(new Date().getFullYear()),
-    tags: input.tags
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter(Boolean),
-    bullets: [bullet],
-  };
+  const index = blocks.findIndex((item) => item.id === block.id);
+  const next = index >= 0 ? blocks.map((item) => (item.id === block.id ? block : item)) : [block, ...blocks];
 
   const updated = await db.profile.update({
     where: { handle: current.handle },
-    data: { blocks: [block, ...blocks] },
+    data: { blocks: next as unknown as Prisma.InputJsonValue },
   });
 
   revalidatePath("/");
   return { ok: true, data: toProfileUI(updated) };
+}
+
+export async function addProfileBlock(
+  input: ExperienceBlockInput,
+): Promise<ActionResult<ProfileUI>> {
+  return saveExperienceBlock(input);
 }
 
 export async function deleteProfileBlock(id: string): Promise<ActionResult<ProfileUI>> {
@@ -443,43 +561,92 @@ export async function saveKitEdits(
     followUp5: string;
     followUp12: string;
   },
+  kitId?: number,
 ): Promise<ActionResult<JobUI>> {
-  const job = await db.job.findUnique({
-    where: { id: jobId },
-    include: { kits: { orderBy: { version: "desc" }, take: 1 } },
-  });
-  if (!job) return { ok: false, error: "Job not found." };
+  try {
+    const job = await saveKitDraft(jobId, edits, { kitId });
+    revalidatePath("/");
+    return { ok: true, data: job };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
 
-  const profile = await loadProfileUI();
-  const baseCv = job.kits[0] ? normalizeCv(job.kits[0].cv) : buildDraftCv(job, profile);
-  const errors = verifyCv(baseCv, profile.experienceBlocks);
-  if (errors.length) {
-    return { ok: false, error: "Fact-lock rejected the CV: " + errors.join("; ") };
+export async function tailorJobKit(
+  jobId: number,
+  mode: "ai" | "draft" = "ai",
+): Promise<ActionResult<{ job: JobUI; kit: KitUI }>> {
+  try {
+    const result = await tailorJob(jobId, { mode });
+    revalidatePath("/");
+    return { ok: true, data: result };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+export async function approveKit(
+  jobId: number,
+  kitId: number,
+): Promise<ActionResult<JobUI>> {
+  try {
+    const job = await approveKitVersion(jobId, kitId);
+    revalidatePath("/");
+    return { ok: true, data: job };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+export async function updateJobApplication(
+  jobId: number,
+  input: {
+    status?: string;
+    appliedAt?: string | null;
+    applicationUrl?: string;
+    applicationReference?: string;
+    applicationMethod?: string;
+    appliedKitId?: number | null;
+    allowWithoutKit?: boolean;
+  },
+): Promise<ActionResult<JobUI>> {
+  if (input.status !== undefined && !isJobStatus(input.status)) {
+    return { ok: false, error: "Invalid status." };
   }
 
-  const version = (job.kits[0]?.version ?? 0) + 1;
-  await db.kit.create({
-    data: {
-      jobId,
-      version,
-      cv: baseCv as any,
-      coverLetter: edits.coverLetter.trim(),
-      portfolioAngle: edits.portfolioAngle.trim(),
-      dm: edits.dm.trim(),
-      followUp5: edits.followUp5.trim(),
-      followUp12: edits.followUp12.trim(),
-    },
-  });
+  let appliedAt: Date | null | undefined;
+  if (input.appliedAt !== undefined) {
+    if (input.appliedAt === null || input.appliedAt === "") appliedAt = null;
+    else {
+      const date = new Date(input.appliedAt);
+      if (!Number.isFinite(date.getTime())) return { ok: false, error: "Invalid applied date." };
+      appliedAt = date;
+    }
+  }
 
-  // Every save is a new version; only the first save moves Saved -> Tailored.
-  await db.job.updateMany({
-    where: { id: jobId, status: "Saved" },
-    data: { status: "Tailored" },
-  });
-
-  revalidatePath("/");
-  const updated = await loadJobUI(jobId);
-  return updated ? { ok: true, data: updated } : { ok: false, error: "Job not found." };
+  try {
+    const job = await updateApplicationTracking(jobId, {
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(appliedAt !== undefined ? { appliedAt } : {}),
+      ...(input.applicationUrl !== undefined ? { applicationUrl: input.applicationUrl } : {}),
+      ...(input.applicationReference !== undefined
+        ? { applicationReference: input.applicationReference }
+        : {}),
+      ...(input.applicationMethod !== undefined
+        ? { applicationMethod: input.applicationMethod }
+        : {}),
+      ...(input.appliedKitId !== undefined ? { appliedKitId: input.appliedKitId } : {}),
+      ...(input.allowWithoutKit !== undefined ? { allowWithoutKit: input.allowWithoutKit } : {}),
+    });
+    revalidatePath("/");
+    return { ok: true, data: job };
+  } catch (error) {
+    if (error instanceof KitError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 export async function invokeMcp(

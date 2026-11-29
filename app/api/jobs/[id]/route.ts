@@ -4,6 +4,7 @@ import { requireApiAuth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { readJsonBody } from "@/lib/http";
 import { isJobStatus } from "@/lib/statuses";
+import { KitError, updateApplicationTracking } from "@/lib/tailor";
 
 export const dynamic = "force-dynamic";
 
@@ -49,14 +50,6 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   if (!existing) return NextResponse.json({ error: "not found" }, { status: 404 });
 
   const data: Record<string, unknown> = {};
-
-  if (body.status !== undefined) {
-    if (!isJobStatus(body.status)) {
-      return NextResponse.json({ error: "invalid status" }, { status: 400 });
-    }
-    data.status = body.status;
-    if (body.status === "Applied" && !existing.appliedAt) data.appliedAt = new Date();
-  }
 
   for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url"] as const) {
     if (body[field] !== undefined) {
@@ -108,13 +101,73 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     }
   }
 
-  if (Object.keys(data).length === 0) {
+  // Application submission tracking has lifecycle rules; delegate it.
+  const applicationPatch: Parameters<typeof updateApplicationTracking>[1] = {};
+  let hasApplicationPatch = false;
+
+  if (body.status !== undefined) {
+    if (!isJobStatus(body.status)) {
+      return NextResponse.json({ error: "invalid status" }, { status: 400 });
+    }
+    applicationPatch.status = body.status;
+    hasApplicationPatch = true;
+  }
+  if (body.appliedAt !== undefined) {
+    if (body.appliedAt === null) applicationPatch.appliedAt = null;
+    else if (typeof body.appliedAt === "string" && Number.isFinite(new Date(body.appliedAt).getTime())) {
+      applicationPatch.appliedAt = new Date(body.appliedAt);
+    } else {
+      return NextResponse.json({ error: "appliedAt must be an ISO date or null" }, { status: 400 });
+    }
+    hasApplicationPatch = true;
+  }
+  for (const field of ["applicationUrl", "applicationReference", "applicationMethod"] as const) {
+    if (body[field] !== undefined) {
+      if (typeof body[field] !== "string") {
+        return NextResponse.json({ error: `${field} must be a string` }, { status: 400 });
+      }
+      applicationPatch[field] = body[field] as string;
+      hasApplicationPatch = true;
+    }
+  }
+  if (body.appliedKitId !== undefined) {
+    if (body.appliedKitId !== null && (typeof body.appliedKitId !== "number" || !Number.isInteger(body.appliedKitId))) {
+      return NextResponse.json({ error: "appliedKitId must be an integer or null" }, { status: 400 });
+    }
+    applicationPatch.appliedKitId = body.appliedKitId as number | null;
+    hasApplicationPatch = true;
+  }
+  if (body.allowWithoutKit !== undefined) {
+    if (typeof body.allowWithoutKit !== "boolean") {
+      return NextResponse.json({ error: "allowWithoutKit must be boolean" }, { status: 400 });
+    }
+    applicationPatch.allowWithoutKit = body.allowWithoutKit;
+  }
+
+  if (Object.keys(data).length === 0 && !hasApplicationPatch) {
     return NextResponse.json({ error: "no fields to update" }, { status: 400 });
   }
 
-  const job = await db.job.update({
+  try {
+    if (Object.keys(data).length) {
+      await db.job.update({
+        where: { id },
+        data: data as Prisma.JobUpdateInput,
+      });
+    }
+    if (hasApplicationPatch) {
+      await updateApplicationTracking(id, applicationPatch);
+    }
+  } catch (error) {
+    if (error instanceof KitError) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
+    throw error;
+  }
+
+  const job = await db.job.findUnique({
     where: { id },
-    data: data as Prisma.JobUpdateInput,
+    include: { kits: { orderBy: { version: "desc" } } },
   });
   return NextResponse.json(job, { headers: { "Cache-Control": "no-store" } });
 }

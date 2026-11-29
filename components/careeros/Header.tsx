@@ -11,6 +11,10 @@ type HeaderProps = {
   profile: ProfileUI;
   pomoSeconds: number;
   pomoRunning: boolean;
+  onReload: () => void;
+  reloading: boolean;
+  lastFetched: string | null;
+  dirty: boolean;
 };
 
 export default function Header({
@@ -20,6 +24,10 @@ export default function Header({
   profile,
   pomoSeconds,
   pomoRunning,
+  onReload,
+  reloading,
+  lastFetched,
+  dirty,
 }: HeaderProps) {
   const tabs: Array<{ id: ViewName; label: string; icon: string; extra?: ReactNode }> = [
     {
@@ -56,6 +64,15 @@ export default function Header({
 
   const name = profile.name?.trim() || "Set up profile";
   const headline = profile.headline?.trim();
+
+  async function signOut() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // The cookie may already be gone; still redirect.
+    }
+    window.location.assign("/login");
+  }
 
   return (
     <header className="glass-header sticky top-0 z-30 border-b border-borderSubtle">
@@ -102,19 +119,51 @@ export default function Header({
           })}
         </nav>
 
-        <div className="hidden md:flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface border border-borderSubtle text-xs text-zinc-400">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onReload}
+            disabled={reloading}
+            title={dirty ? "You have unsaved edits" : "Refresh from server"}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-borderSubtle text-xs text-zinc-300 hover:text-white disabled:opacity-60 transition-colors"
+          >
+            <i className={reloading ? "ph ph-circle-notch animate-spin" : "ph-bold ph-arrow-clockwise"} />
+            <span className="hidden sm:inline">{reloading ? "Reloading…" : "Reload"}</span>
+            {dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" title="Unsaved changes" />}
+          </button>
+
+          {lastFetched && (
+            <span
+              className="hidden lg:inline-flex px-2 py-1 rounded-md bg-elevated border border-borderSubtle text-[11px] font-mono text-zinc-500"
+              title="Last fetched from server"
+            >
+              {new Date(lastFetched).toLocaleTimeString()}
+            </span>
+          )}
+
+          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface border border-borderSubtle text-xs text-zinc-400">
             <span className="relative flex h-2 w-2 mcp-dot">
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
             </span>
             <span className="font-mono text-[11px]">Neon + MCP Ready</span>
           </div>
-          <div className="text-xs font-mono text-zinc-400 bg-elevated px-2.5 py-1 rounded-lg border border-borderSubtle whitespace-nowrap">
+
+          <div className="hidden md:block text-xs font-mono text-zinc-400 bg-elevated px-2.5 py-1 rounded-lg border border-borderSubtle whitespace-nowrap">
             Target:{" "}
             <span className="text-emerald-400 font-semibold">
               {profile.targetCompensation?.trim() || "Set target"}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={signOut}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-elevated border border-borderSubtle text-xs text-zinc-400 hover:text-white hover:border-zinc-600 transition-colors"
+            title="Sign out"
+          >
+            <i className="ph ph-sign-out" />
+            <span className="hidden sm:inline">Sign out</span>
+          </button>
         </div>
       </div>
     </header>

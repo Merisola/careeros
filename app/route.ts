@@ -5,8 +5,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * Serves the Career Brain single-file UI verbatim, with the API token and the
- * request origin injected server-side. The page is behind HTTP Basic Auth
- * (middleware), so exposing API_TOKEN here is safe and lets the vanilla JS
+ * request origin injected server-side. The browser UI is gated by the signed
+ * session cookie (middleware); exposing API_TOKEN here lets the vanilla JS
  * talk to /api/* without the user pasting anything.
  *
  * The HTML is bundled at build time (see scripts/generate-html.ts), so it works

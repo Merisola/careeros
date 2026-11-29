@@ -21,7 +21,7 @@ export default async function ClassicPage({
     db.job.findMany({
       where: { isDemo: false },
       orderBy: { createdAt: "desc" },
-      include: { kits: { orderBy: { version: "desc" }, take: 1 } },
+      include: { kits: { orderBy: { version: "desc" } } },
     }),
   ]);
 

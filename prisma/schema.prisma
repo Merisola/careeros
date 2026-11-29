@@ -63,7 +63,14 @@ model Job {
   dedupeKey      String?   @unique
   updatedAt      DateTime  @updatedAt
 
-  kits Kit[]
+  // Application submission tracking. appliedAt already exists above.
+  applicationUrl       String  @default("")
+  applicationReference String  @default("")
+  applicationMethod    String  @default("")
+  appliedKitId         Int?
+  appliedKit           Kit?    @relation("AppliedKit", fields: [appliedKitId], references: [id], onDelete: SetNull)
+
+  kits Kit[] @relation("JobKits")
 
   @@index([isDemo, status])
   @@index([appliedAt])
@@ -74,15 +81,23 @@ model Job {
 model Kit {
   id             Int      @id @default(autoincrement())
   jobId          Int
-  job            Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  job            Job      @relation("JobKits", fields: [jobId], references: [id], onDelete: Cascade)
   version        Int
-  cv             Json     // { headline, summary, skills: string[], blocks: [{ blockId, bullets: [{ text, src }] }] }
+  status         String   @default("Draft") // Draft | Approved
+  generationMode String   @default("legacy") // ai | draft | manual | legacy
+  approvedAt     DateTime?
+  warnings       String[] @default([])
+  analysis       Json     @default("{}")
+  cv             Json     // full CV snapshot: name/contact/education + headline/summary/skills/blocks
   coverLetter    String   @default("")
   portfolioAngle String   @default("")
   dm             String   @default("")
   followUp5      String   @default("")
   followUp12     String   @default("")
   createdAt      DateTime @default(now())
+
+  appliedForJobs Job[] @relation("AppliedKit")
+
   @@unique([jobId, version])
 }
 

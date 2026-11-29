@@ -32,6 +32,7 @@ export async function GET(req: NextRequest) {
         hiresEthiopia: job.hiresEthiopia,
         contractType: job.contractType,
         jdText: job.jdText,
+        jdSummary: job.jdText.replace(/\s+/g, " ").trim().slice(0, 200),
         keywords: job.keywords,
         missing: job.missing,
         contact: job.contact,

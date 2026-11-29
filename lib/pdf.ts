@@ -1,6 +1,5 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
-import type { ExperienceBlock, KitCv, KitStatus, ProfileUI } from "./types";
-import { formatBlockPeriod } from "./ui";
+import type { KitStatus, MaterializedCv } from "./types";
 
 const PAGE_WIDTH = 595.28;
 const PAGE_HEIGHT = 841.89;
@@ -79,9 +78,7 @@ function formatDateRange(value: string): string {
 }
 
 export async function renderCvPdf(input: {
-  cv: KitCv;
-  blocks: ExperienceBlock[];
-  profile?: ProfileUI;
+  cv: MaterializedCv;
   status: KitStatus;
   version: number;
   job: { company: string; title: string };
@@ -91,13 +88,13 @@ export async function renderCvPdf(input: {
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const italic = await doc.embedFont(StandardFonts.HelveticaOblique);
 
-  const name = input.cv.name || input.profile?.name || "Your Name";
-  const contact = input.cv.contact || input.profile?.contact || "";
-  const site = input.cv.site || input.profile?.site || "";
-  const education = input.cv.education || input.profile?.education || "";
-  const headline = input.cv.headline || input.profile?.headline || "";
-  const summary = input.cv.summary || input.profile?.summary || "";
-  const skills = input.cv.skills?.length ? input.cv.skills : input.profile?.skills ?? [];
+  const name = input.cv.name || "Your Name";
+  const contact = input.cv.contact || "";
+  const site = input.cv.site || "";
+  const education = input.cv.education || "";
+  const headline = input.cv.headline || "";
+  const summary = input.cv.summary || "";
+  const skills = input.cv.skills ?? [];
 
   let page: PDFPage = doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
   let y = PAGE_HEIGHT - MARGIN;
@@ -172,19 +169,15 @@ export async function renderCvPdf(input: {
   };
 
   const renderExperience = () => {
-    const used = input.cv.blocks.flatMap((cvBlock) => {
-      const block = input.blocks.find((item) => item.id === cvBlock.blockId);
-      if (!block) return [];
-      return [{ cvBlock, block }];
-    });
+    const used = input.cv.blocks;
     if (!used.length) return;
 
     heading("Experience");
-    for (const { cvBlock, block } of used) {
+    for (const block of used) {
       ensure(44);
       const title = block.title || "Role";
       const employer = block.employer || "";
-      const period = formatBlockPeriod(block);
+      const period = block.period || "";
       const location = block.location || "";
       page.drawText(clean(title), { x: MARGIN, y: y - 10, size: 10.5, font: bold, color: INK });
       y -= 13;
@@ -193,8 +186,8 @@ export async function renderCvPdf(input: {
       if (period) draw(formatDateRange(period), { size: 8.8, color: MUTED, lineHeight: 11.5 });
       if (block.summary) draw(block.summary, { size: 9.2, color: INK, lineHeight: 12.5 });
 
-      for (const bullet of cvBlock.bullets) {
-        const lines = wrap(bullet.text, regular, 9.3, CONTENT_WIDTH - 12);
+      for (const bullet of block.bullets) {
+        const lines = wrap(bullet, regular, 9.3, CONTENT_WIDTH - 12);
         ensure(Math.max(1, lines.length) * 12.5 + 2);
         page.drawText("-", { x: MARGIN, y: y - 9.3, size: 9.3, font: regular, color: INK });
         for (let i = 0; i < lines.length; i += 1) {

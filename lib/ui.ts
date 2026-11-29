@@ -10,6 +10,7 @@ import type {
   KitCv,
   KitCvBlock,
   KitUI,
+  MaterializedCv,
   PortfolioLink,
   ProfileUI,
   VerificationStatus,
@@ -27,7 +28,7 @@ function normalizeVerification(v: unknown): VerificationStatus {
 
 export function normalizeBlocks(v: unknown): ExperienceBlock[] {
   if (!Array.isArray(v)) return [];
-  return v.flatMap((raw, i) => {
+  const blocks = v.flatMap((raw, i) => {
     if (!raw || typeof raw !== "object") return [];
     const b = raw as Record<string, unknown>;
     const bullets = asStringArray(b.bullets);
@@ -55,6 +56,7 @@ export function normalizeBlocks(v: unknown): ExperienceBlock[] {
       },
     ];
   });
+  return mergeDuplicateBlocks(blocks);
 }
 
 export function formatBlockPeriod(block: ExperienceBlock): string {
@@ -63,6 +65,124 @@ export function formatBlockPeriod(block: ExperienceBlock): string {
     return [block.startDate, end].filter(Boolean).join(" – ");
   }
   return block.period ?? "";
+}
+
+const VERIFICATION_RANK: Record<VerificationStatus, number> = {
+  verified: 2,
+  "needs-review": 1,
+  unverified: 0,
+};
+
+function bestVerification(a: VerificationStatus, b: VerificationStatus): VerificationStatus {
+  return VERIFICATION_RANK[a] >= VERIFICATION_RANK[b] ? a : b;
+}
+
+/**
+ * Collapse duplicate positions (same employer + title) into a single employment
+ * record. The first block keeps its id and bullet order (so existing kit src
+ * references stay valid); later duplicates' achievements are appended and their
+ * original ids are preserved in `mergedFrom`. Dates are widened to the full
+ * span, skills are unioned, and the strongest verification status wins.
+ */
+export function mergeDuplicateBlocks(blocks: ExperienceBlock[]): ExperienceBlock[] {
+  const byKey = new Map<string, ExperienceBlock[]>();
+  for (const block of blocks) {
+    const key = `${block.employer.trim().toLowerCase()}\u0000${block.title.trim().toLowerCase()}`;
+    const group = byKey.get(key);
+    if (group) group.push(block);
+    else byKey.set(key, [block]);
+  }
+
+  const merged: ExperienceBlock[] = [];
+  for (const group of byKey.values()) {
+    if (group.length === 1) {
+      merged.push(group[0]);
+      continue;
+    }
+
+    const base = group[0];
+    const extras = group.slice(1);
+
+    const bullets = [...base.bullets];
+    for (const extra of extras) {
+      for (const bullet of extra.bullets) {
+        if (!bullets.includes(bullet)) bullets.push(bullet);
+      }
+    }
+
+    const skills = [...base.skills];
+    for (const extra of extras) {
+      for (const skill of extra.skills) {
+        if (!skills.some((s) => s.toLowerCase() === skill.toLowerCase())) skills.push(skill);
+      }
+    }
+
+    const startDates = [base.startDate, ...extras.map((e) => e.startDate)].filter(Boolean).sort();
+    const startDate = startDates[0] ?? base.startDate;
+
+    let endDate = base.endDate;
+    const hasOpenEnd = [base, ...extras].some((e) => e.endDate === null || e.endDate === "");
+    if (hasOpenEnd) {
+      endDate = null;
+    } else {
+      const ends = [base, ...extras].map((e) => e.endDate ?? "").filter(Boolean).sort();
+      endDate = ends[ends.length - 1] ?? base.endDate;
+    }
+
+    let verification = base.verification;
+    for (const extra of extras) verification = bestVerification(verification, extra.verification);
+
+    const sources = [base.source, ...extras.map((e) => e.source)].filter(Boolean);
+    const mergedFrom = extras.map((e) => e.id);
+
+    merged.push({
+      ...base,
+      bullets,
+      skills,
+      startDate,
+      endDate,
+      employmentType: base.employmentType || extras.find((e) => e.employmentType)?.employmentType || "",
+      location: base.location || extras.find((e) => e.location)?.location || "",
+      summary: base.summary || extras.find((e) => e.summary)?.summary || "",
+      source: [...new Set(sources)].join(", "),
+      verification,
+      mergedFrom,
+    });
+  }
+
+  return merged;
+}
+
+/**
+ * Resolve a KitCv (which references blocks by id) into a fully-structured CV
+ * with headings, periods and bullet text inline. This is the data layer's job;
+ * the PDF renderer only presents the result.
+ */
+export function materializeCv(cv: KitCv, blocks: ExperienceBlock[]): MaterializedCv {
+  return {
+    name: cv.name,
+    contact: cv.contact,
+    site: cv.site,
+    education: cv.education,
+    headline: cv.headline,
+    summary: cv.summary,
+    skills: cv.skills,
+    sectionOrder: cv.sectionOrder,
+    blocks: cv.blocks.flatMap((cvBlock) => {
+      const block = blocks.find((item) => item.id === cvBlock.blockId);
+      if (!block) return [];
+      return [
+        {
+          title: block.title,
+          employer: block.employer,
+          period: formatBlockPeriod(block),
+          location: block.location,
+          summary: block.summary,
+          bullets: cvBlock.bullets.map((bullet) => bullet.text),
+        },
+      ];
+    }),
+  };
 }
 
 export function normalizePortfolio(v: unknown): PortfolioLink[] {

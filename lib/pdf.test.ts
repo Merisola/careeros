@@ -1,6 +1,7 @@
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { renderCvPdf } from "./pdf";
+import { materializeCv } from "./ui";
 import type { ExperienceBlock, KitCv } from "./types";
 
 const blocks: ExperienceBlock[] = [
@@ -39,9 +40,12 @@ function makeCv(bullets: string[]): KitCv {
   };
 }
 
+function materialized(bullets: string[]) {
+  return materializeCv(makeCv(bullets), blocks);
+}
+
 const baseInput = {
-  cv: makeCv(["Ran sprints and releases with Scrum and Jira, improving release velocity by 40%."]),
-  blocks,
+  cv: materialized(["Ran sprints and releases with Scrum and Jira, improving release velocity by 40%."]),
   status: "Approved" as const,
   version: 3,
   job: { company: "Northwind Labs", title: "Senior TPM" },
@@ -52,7 +56,7 @@ describe("renderCvPdf", () => {
     const manyBullets = Array.from({ length: 40 }, (_, i) =>
       `Delivered milestone ${i + 1} by coordinating a cross-functional team across three time zones.`,
     );
-    const bytes = await renderCvPdf({ ...baseInput, cv: makeCv(manyBullets) });
+    const bytes = await renderCvPdf({ ...baseInput, cv: materialized(manyBullets) });
     expect(bytes.length).toBeGreaterThan(1000);
 
     const doc = await PDFDocument.load(bytes);
@@ -62,7 +66,7 @@ describe("renderCvPdf", () => {
   });
 
   it("strips unsupported Unicode so the PDF always loads", async () => {
-    const cv = makeCv([
+    const cv = materialized([
       "Delivered releases 40% faster — from “planning” to rollout.",
       "ኢትዮጵያ based delivery lead.", // Ethiopic is stripped under the Latin fallback
     ]);
@@ -72,12 +76,8 @@ describe("renderCvPdf", () => {
   });
 
   it("renders empty optional fields without crashing", async () => {
-    const cv: KitCv = {
-      blocks: [{ blockId: "exp-aspio", bullets: [{ text: "Shipped releases 40% faster.", src: 0 }] }],
-    };
     const bytes = await renderCvPdf({
-      cv,
-      blocks,
+      cv: materialized(["Shipped releases 40% faster."]),
       status: "Approved",
       version: 1,
       job: { company: "X", title: "Y" },

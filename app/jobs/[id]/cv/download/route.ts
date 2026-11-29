@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { renderCvPdf } from "@/lib/pdf";
 import { getKitVersion } from "@/lib/tailor";
+import { materializeCv } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -45,18 +46,20 @@ export async function GET(req: NextRequest, { params }: Params) {
     );
   }
 
+  // Materialise the CV in the data layer; the renderer only presents it.
+  const cv = materializeCv(version.cv, version.blocks);
+
   const pdf = await renderCvPdf({
-    cv: version.cv,
-    blocks: version.blocks,
-    profile: version.profile,
+    cv,
     status: version.kit.status === "Approved" ? "Approved" : "Draft",
     version: version.kit.version,
     job: { company: version.job.company, title: version.job.title },
   });
 
-  const filename = `${slug(version.job.company)}-${slug(version.job.title)}-kit-v${
-    version.kit.version
-  }-${version.kit.status.toLowerCase()}.pdf`;
+  const name = version.cv.name || version.profile.name || "Candidate";
+  const position = version.job.title;
+  const date = new Date().toISOString().slice(0, 10);
+  const filename = `${slug(name)}-${slug(position)}-${date}.pdf`;
 
   return new Response(pdf as unknown as BodyInit, {
     headers: {

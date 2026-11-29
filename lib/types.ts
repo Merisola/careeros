@@ -30,6 +30,8 @@ export type ExperienceBlock = {
   verification: VerificationStatus;
   /** Legacy free-text period, kept for display when start/end are absent. */
   period?: string;
+  /** Ids of duplicate positions that were merged into this one. */
+  mergedFrom?: string[];
 };
 
 export type ProfileUI = {
@@ -54,6 +56,33 @@ export type ProfileUI = {
 
 export type KitBullet = { text: string; src: number };
 export type KitCvBlock = { blockId: string; bullets: KitBullet[] };
+
+/**
+ * A CV that has already been resolved against the master profile: every block
+ * carries its own heading, period and bullet text. This is what the PDF
+ * renderer receives — the renderer never decides employment history, it only
+ * presents an already-structured CV.
+ */
+export type MaterializedCvBlock = {
+  title: string;
+  employer: string;
+  period: string;
+  location: string;
+  summary: string;
+  bullets: string[];
+};
+
+export type MaterializedCv = {
+  name?: string;
+  contact?: string;
+  site?: string;
+  education?: string;
+  headline?: string;
+  summary?: string;
+  skills?: string[];
+  sectionOrder?: string[];
+  blocks: MaterializedCvBlock[];
+};
 
 /**
  * A self-contained CV snapshot. The header/education/section order are stored

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalizeBlocks, formatBlockPeriod } from "./ui";
-import type { ExperienceBlock } from "./types";
+import { normalizeBlocks, formatBlockPeriod, mergeDuplicateBlocks, materializeCv } from "./ui";
+import type { ExperienceBlock, KitCv } from "./types";
 
 const legacy = [
   {
@@ -93,5 +93,122 @@ describe("formatBlockPeriod", () => {
       period: "2019 — 2021",
     };
     expect(formatBlockPeriod(block)).toBe("2019 — 2021");
+  });
+});
+
+describe("mergeDuplicateBlocks", () => {
+  it("collapses duplicate positions into one record without losing achievements or ids", () => {
+    const first: ExperienceBlock = {
+      id: "exp-aspio-1",
+      employer: "Aspio",
+      title: "Technical Project Manager",
+      employmentType: "Full-time",
+      startDate: "2023-01",
+      endDate: null,
+      location: "Remote",
+      summary: "Delivery lead.",
+      bullets: ["Ran sprints with Scrum."],
+      skills: ["scrum"],
+      source: "linkedin",
+      verification: "needs-review",
+    };
+    const dup: ExperienceBlock = {
+      id: "exp-aspio-2",
+      employer: "Aspio",
+      title: "Technical Project Manager",
+      employmentType: "",
+      startDate: "2022-06",
+      endDate: "2024-02",
+      location: "",
+      summary: "",
+      bullets: ["Aligned stakeholders across three time zones."],
+      skills: ["jira"],
+      source: "resume",
+      verification: "verified",
+    };
+    const other: ExperienceBlock = {
+      id: "exp-birrwise",
+      employer: "Birrwise",
+      title: "Founder",
+      employmentType: "Full-time",
+      startDate: "2021-01",
+      endDate: null,
+      location: "",
+      summary: "",
+      bullets: ["Built a finance app."],
+      skills: ["next.js"],
+      source: "",
+      verification: "unverified",
+    };
+
+    const merged = mergeDuplicateBlocks([first, dup, other]);
+
+    expect(merged).toHaveLength(2);
+    const aspio = merged.find((b) => b.id === "exp-aspio-1")!;
+    expect(aspio.bullets).toEqual([
+      "Ran sprints with Scrum.",
+      "Aligned stakeholders across three time zones.",
+    ]);
+    expect(aspio.skills).toEqual(["scrum", "jira"]);
+    expect(aspio.mergedFrom).toEqual(["exp-aspio-2"]);
+    expect(aspio.startDate).toBe("2022-06");
+    expect(aspio.endDate).toBeNull(); // any open-ended stint => Present
+    expect(aspio.verification).toBe("verified");
+    expect(merged.some((b) => b.id === "exp-birrwise")).toBe(true);
+  });
+
+  it("leaves unique positions untouched", () => {
+    const one: ExperienceBlock = {
+      id: "a",
+      employer: "X",
+      title: "Engineer",
+      employmentType: "",
+      startDate: "",
+      endDate: null,
+      location: "",
+      summary: "",
+      bullets: ["b"],
+      skills: [],
+      source: "",
+      verification: "verified",
+    };
+    expect(mergeDuplicateBlocks([one])).toEqual([one]);
+  });
+});
+
+describe("materializeCv", () => {
+  const blocks: ExperienceBlock[] = [
+    {
+      id: "exp-aspio",
+      employer: "Aspio",
+      title: "Technical Project Manager",
+      employmentType: "Full-time",
+      startDate: "2023-01",
+      endDate: null,
+      location: "Remote",
+      summary: "Delivery lead.",
+      bullets: ["A", "B"],
+      skills: ["scrum"],
+      source: "",
+      verification: "verified",
+    },
+  ];
+
+  it("resolves block references into inline headings and bullet text", () => {
+    const cv: KitCv = {
+      name: "Meron",
+      blocks: [{ blockId: "exp-aspio", bullets: [{ text: "B", src: 1 }] }],
+    };
+    const materialized = materializeCv(cv, blocks);
+    expect(materialized.blocks).toHaveLength(1);
+    expect(materialized.blocks[0].title).toBe("Technical Project Manager");
+    expect(materialized.blocks[0].employer).toBe("Aspio");
+    expect(materialized.blocks[0].period).toBe("2023-01 – Present");
+    expect(materialized.blocks[0].bullets).toEqual(["B"]);
+  });
+
+  it("drops blocks with unknown ids", () => {
+    const cv: KitCv = { blocks: [{ blockId: "nope", bullets: [{ text: "x", src: 0 }] }] };
+    expect(materializeCv(cv, blocks).blocks).toEqual([]);
   });
 });

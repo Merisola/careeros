@@ -235,7 +235,7 @@ export async function renderCvPdf(input: {
     return null;
   });
   const order = Array.from(
-    new Set([...requested.filter((item): item is string => !!item), "summary", "experience", "education", "skills"]),
+    new Set(["summary", ...requested.filter((item): item is string => !!item), "experience", "education", "skills"]),
   );
   for (const key of order) sectionMap[key]?.();
 
@@ -259,7 +259,7 @@ export async function renderCvPdf(input: {
         color: rgb(0.72, 0.32, 0.2),
       });
     } else {
-      current.drawText(`Approved kit v${input.version}`, {
+      current.drawText(name, {
         x: MARGIN,
         y: footerY,
         size: 7,

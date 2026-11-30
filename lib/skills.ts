@@ -554,7 +554,16 @@ export async function enrichSkillMatches(
 
   let parsed: LlmAdjacency;
   try {
-    parsed = (await chatJson(system, user)) as LlmAdjacency;
+    parsed = (
+      await chatJson(system, user, {
+        validate: (data) => {
+          const candidate = data as LlmAdjacency;
+          if (!candidate || !Array.isArray(candidate.skills)) {
+            throw new Error("invalid skill adjacency shape");
+          }
+        },
+      })
+    ).data as LlmAdjacency;
   } catch {
     return base;
   }

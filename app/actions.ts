@@ -19,6 +19,7 @@ import {
   tailorJob,
   updateApplicationTracking,
 } from "@/lib/tailor";
+import type { TailorMeta } from "@/lib/tailor";
 import { generateApiToken, normalizeScopes } from "@/lib/tokens";
 import {
   normalizeBlocks,
@@ -679,7 +680,7 @@ export async function regenerateKitSection(
 export async function tailorJobKit(
   jobId: number,
   mode: "ai" | "draft" = "ai",
-): Promise<ActionResult<{ job: JobUI; kit: KitUI }>> {
+): Promise<ActionResult<{ job: JobUI; kit: KitUI; meta: TailorMeta }>> {
   try {
     const result = await tailorJob(jobId, { mode });
     revalidatePath("/");

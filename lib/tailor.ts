@@ -25,6 +25,13 @@ type JobWithKits = Job & { kits: Kit[] };
 
 export class KitError extends Error {}
 
+export type TailorMeta = {
+  mode: "ai" | "draft";
+  provider: string | null;
+  fallbacks: string[];
+  ms: number;
+};
+
 const MAX_BLOCKS = 4;
 const MAX_BULLETS = 4;
 const MAX_SKILLS = 18;
@@ -572,6 +579,9 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
   dm: string;
   followUp5: string;
   followUp12: string;
+  provider: string;
+  fallbacks: string[];
+  ms: number;
 }> {
   const system = [
     "You are CareerOS, a strict CV tailoring engine.",
@@ -582,6 +592,7 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
     "- Rephrase for relevance, but never add numbers, dates, employers, titles, technologies, or responsibilities that are not in that source bullet or the role's skills/summary.",
     "- Never claim a missing qualification.",
     "- skillGuidance lists adjacent skills that are transferable and gaps that must not be claimed. You may mention an adjacent skill only as supporting context; never rewrite it as direct experience.",
+    "- Weave the exact matched skills into the summary and into as many bullet rewrites as naturally fit, so the CV reads as an obvious match for the JD. Lead the summary with the top 2-3 matched skills.",
     "- Keep 3-4 bullets per role and at most 4 roles.",
     "- Write a concise tailored summary and a complete kit: coverLetter, portfolioAngle, dm, followUp5, followUp12.",
     "- Do not use placeholders like [metric] or [add number].",
@@ -615,13 +626,25 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
   let retries = 0;
   let lastErrors: string[] = [];
   let prompt = user;
+  let provider = "";
+  let fallbacks: string[] = [];
+  let elapsed = 0;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const raw = await chatJson(system, prompt);
-    const result = sanitizeAiResult(raw, job, profile);
+    const response = await chatJson(system, prompt, {
+      validate: (raw) => AiResult.parse(raw),
+    });
+    provider = response.provider;
+    fallbacks = response.fallbacks;
+    elapsed = response.ms;
+
+    const result = sanitizeAiResult(response.data, job, profile);
     const errors = verifyCv(result.cv, profile.experienceBlocks, { forbiddenSkills: job.missing });
 
     if (!errors.length) {
+      const providerWarnings = fallbacks.length
+        ? [`AI tailored with ${provider} after ${fallbacks.join(", ")} failed.`]
+        : [`AI tailored with ${provider}.`];
       const analysis = buildAnalysis({
         job,
         profile,
@@ -629,13 +652,13 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
         mode: "ai",
         selected: result.selected,
         omitted: result.omitted,
-        warnings: result.warnings,
+        warnings: [...result.warnings, ...providerWarnings],
         passed: true,
         retries,
         verifier: "deterministic",
         skillMatches,
       });
-      return { cv: result.cv, analysis, ...result.copy };
+      return { cv: result.cv, analysis, provider, fallbacks, ms: elapsed, ...result.copy };
     }
 
     lastErrors = errors;
@@ -673,7 +696,7 @@ function nextVersion(kits: { version: number }[]): number {
 export async function tailorJob(
   jobId: number,
   options: { mode?: "ai" | "draft" } = {},
-): Promise<{ job: JobUI; kit: KitUI }> {
+): Promise<{ job: JobUI; kit: KitUI; meta: TailorMeta }> {
   const [profileRow, job] = await Promise.all([
     getProfile(),
     db.job.findUnique({ where: { id: jobId }, include: { kits: { orderBy: { version: "desc" } } } }),
@@ -691,11 +714,19 @@ export async function tailorJob(
     : classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, extraTerms);
   let generated: Awaited<ReturnType<typeof aiDraft>> | ReturnType<typeof draftKit>;
   let mode = "draft";
+  let meta: TailorMeta = { mode: "draft", provider: null, fallbacks: [], ms: 0 };
 
   if (wantsAi) {
     try {
-      generated = await aiDraft(job, profile, skillMatches);
+      const aiResult = await aiDraft(job, profile, skillMatches);
+      generated = aiResult;
       mode = "ai";
+      meta = {
+        mode: "ai",
+        provider: aiResult.provider,
+        fallbacks: aiResult.fallbacks,
+        ms: aiResult.ms,
+      };
     } catch (error) {
       const fallback = draftKit(job, profile, skillMatches);
       fallback.analysis.warnings = unique([
@@ -703,6 +734,7 @@ export async function tailorJob(
         `AI tailoring was unavailable (${error instanceof Error ? error.message : "unknown error"}). Used the deterministic draft instead.`,
       ]);
       generated = fallback;
+      meta = { mode: "draft", provider: null, fallbacks: [], ms: 0 };
     }
   } else {
     generated = draftKit(job, profile, skillMatches);
@@ -741,7 +773,7 @@ export async function tailorJob(
 
   const updated = await loadJobUIWithKits(jobId);
   if (!updated) throw new KitError("Job not found after tailoring.");
-  return { job: updated, kit: toKitUI(kit) };
+  return { job: updated, kit: toKitUI(kit), meta };
 }
 
 function sourceBlocksFor(kit: Kit, profile: ProfileUI): ExperienceBlock[] {

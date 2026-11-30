@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   try {
     const result = await tailorJob(id, { mode });
     return NextResponse.json(
-      { job: result.job, kit: result.kit },
+      { job: result.job, kit: result.kit, meta: result.meta },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

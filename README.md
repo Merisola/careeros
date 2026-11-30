@@ -51,6 +51,35 @@ Open http://localhost:3000 (Basic auth: `meron` / `APP_PASSWORD`).
 | `DIRECT_URL` | Neon direct connection string used by `prisma db push` / migrations |
 | `APP_PASSWORD` | Web UI password for user `meron` (Basic Auth) |
 | `API_TOKEN` | Bearer token for `/api/mcp` and `/api/jobs/intake` |
+| `GROQ_API_KEY` | Enables Groq for AI kit tailoring (fast, free tier) |
+| `GEMINI_API_KEY` | Enables Google Gemini for AI kit tailoring (free tier) |
+| `OPENROUTER_API_KEY` | Enables OpenRouter for AI kit tailoring (multiple `:free` models) |
+
+## AI tailoring (optional, free)
+
+When no `*_API_KEY` is set, `Tailor Kit` uses a deterministic draft that only
+reorders verified facts and never rewrites words. Adding one or more of the
+keys above enables real AI rewriting of the summary and experience bullets,
+with fact-lock still enforced.
+
+Providers are tried in order **Groq → Gemini → OpenRouter** (then a legacy
+`LLM_API_KEY`/`OPENAI_API_KEY` if set) and the first success wins. Each attempt
+times out after 10s and the whole request is capped at a 25s shared budget, so
+a slow or rate-limited provider rolls to the next instead of hanging the UI.
+
+Overrides (optional, defaults shown):
+
+| Variable | Default |
+| --- | --- |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` |
+| `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` |
+| `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| `OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` |
+
+Free-tier model IDs rotate and deprecate — pin them via the `*_MODEL` vars when
+a provider changes its lineup.
 
 ## Deploy to Vercel
 

@@ -266,6 +266,7 @@ export default function KitStudio({
 
   async function runTailor() {
     setTailoring(true);
+    showToast("Tailoring with AI… (usually a few seconds, up to ~30s on free tiers).", "indigo");
     const res = await tailorJobKit(job!.id, "ai");
     setTailoring(false);
 
@@ -275,7 +276,21 @@ export default function KitStudio({
     }
     onJobUpdated(res.data.job);
     setSelectedKitId(res.data.kit.id);
-    showToast(`Generated draft kit v${res.data.kit.version}. Review it, then approve.`);
+
+    const meta = res.data.meta;
+    if (meta.provider) {
+      showToast(
+        meta.fallbacks.length
+          ? `Draft v${res.data.kit.version} generated via ${meta.provider} (fell back from ${meta.fallbacks.join(", ")}).`
+          : `Draft v${res.data.kit.version} generated via ${meta.provider}. Review it, then approve.`,
+        "green",
+      );
+    } else {
+      showToast(
+        `No AI provider available — used the deterministic draft v${res.data.kit.version}. Review the warnings.`,
+        "amber",
+      );
+    }
   }
 
   async function approveSelected() {

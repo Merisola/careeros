@@ -9,6 +9,7 @@ import {
   saveProfileJson,
 } from "@/app/actions";
 import type { ExperienceBlock, ProfileUI, ToastTone, VerificationStatus } from "@/lib/types";
+import SkillProfileEditor from "./SkillProfileEditor";
 import { copyText, cn } from "./utils";
 
 type MasterBrainProps = {
@@ -443,6 +444,12 @@ export default function MasterBrain({ profile, showToast, onProfileUpdated }: Ma
               )}
             </div>
           </div>
+
+          <SkillProfileEditor
+            profile={profile}
+            showToast={showToast}
+            onProfileUpdated={onProfileUpdated}
+          />
 
           <div className="bg-surface border border-borderSubtle rounded-2xl p-4 sm:p-5">
             <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400 mb-1 flex items-center gap-1.5">

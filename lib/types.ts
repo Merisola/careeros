@@ -10,6 +10,61 @@ export type PortfolioLink = {
 
 export type VerificationStatus = "verified" | "needs-review" | "unverified";
 
+// ---------------------------------------------------------------------------
+// Living skill profile: depth, adjacent skills, and everyday growth.
+// ---------------------------------------------------------------------------
+
+export type SkillLevel = "novice" | "intermediate" | "advanced" | "expert";
+
+/** A skill with a proficiency level and evidence (master block ids). */
+export type SkillEntry = {
+  skill: string;
+  level: SkillLevel;
+  evidence: string[];
+  addedAt?: string;
+};
+
+/** "I also know X, which is close to Y" — makes related claims real facts. */
+export type AdjacentSkill = {
+  skill: string;
+  related: string[];
+  note?: string;
+};
+
+export type GrowthStatus = "learning" | "ready-to-add" | "learned";
+
+/** The everyday-upgrading log. */
+export type GrowthEntry = {
+  skill: string;
+  status: GrowthStatus;
+  since: string;
+  note?: string;
+};
+
+export type SkillProfile = {
+  skills: SkillEntry[];
+  adjacent: AdjacentSkill[];
+  growth: GrowthEntry[];
+};
+
+export type SkillEffort = "none" | "quick" | "moderate" | "stretch";
+
+/**
+ * How one JD term maps to the master profile.
+ * - matched:  you already have it
+ * - adjacent: you have a related skill; the CV may lead with that evidence
+ * - gap:      not close to anything you have
+ * `learnable` marks adjacent terms that are quick wins worth learning.
+ */
+export type SkillMatch = {
+  skill: string;
+  kind: "matched" | "adjacent" | "gap";
+  related: string[];
+  effort: SkillEffort;
+  learnable: boolean;
+  reason: string;
+};
+
 /**
  * One real role or project. Multiple achievements belong in `bullets`; never
  * create one block per bullet. Legacy blocks ({ role, org, period, tags }) are
@@ -46,6 +101,8 @@ export type ProfileUI = {
   targetCompensation: string;
   portfolioLinks: PortfolioLink[];
   experienceBlocks: ExperienceBlock[];
+  /** Depth, adjacency and the growth log (stored in Profile.settings.skillProfile). */
+  skillProfile: SkillProfile;
   baseCv: string;
   cvFormat: string;
   skills: string[];
@@ -127,6 +184,19 @@ export type KitDiffEntry = {
   after: string;
 };
 
+/**
+ * A real before/after change measured against the Master Profile — the same
+ * profile the CV was generated from. `reasons` ties each change back to the JD.
+ */
+export type KitTextChange = {
+  id: string;
+  kind: "headline" | "summary" | "skills" | "bullet";
+  label: string;
+  before: string;
+  after: string;
+  reasons: string[];
+};
+
 export type KitAnalysis = {
   generatedAt?: string;
   generationMode?: string;
@@ -152,6 +222,10 @@ export type KitAnalysis = {
   };
   /** Human-readable field differences against the inherited version. */
   diff?: KitDiffEntry[];
+  /** Before/after diff against the Master Profile, with JD-driven reasons. */
+  changes?: KitTextChange[];
+  /** Exact / adjacent / learnable / gap classification for this JD. */
+  skillMatches?: SkillMatch[];
 };
 
 export type KitStatus = "Draft" | "Approved";
@@ -188,6 +262,10 @@ export type JobUI = {
   url: string;
   matchedSkills: string[];
   missingSkills: string[];
+  /** Exact / adjacent / learnable / gap classification for this JD. */
+  skillMatches: SkillMatch[];
+  adjacentSkills: string[];
+  learnableSkills: string[];
   jdSummary: string;
   jdText: string;
   latestKit: KitUI | null;

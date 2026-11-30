@@ -2,6 +2,8 @@ import { Prisma, type Job, type Kit, type Profile } from "@prisma/client";
 import { z } from "zod";
 import { db, getProfile } from "./db";
 import { factLockMessage, verifyCv } from "./guardrails";
+import { chatJson, llmConfig } from "./llm";
+import { classifyJobSkills, enrichSkillMatches } from "./skills";
 import type {
   ExperienceBlock,
   JobUI,
@@ -12,8 +14,10 @@ import type {
   KitDiffEntry,
   KitSection,
   KitSource,
+  KitTextChange,
   KitUI,
   ProfileUI,
+  SkillMatch,
 } from "./types";
 import { formatBlockPeriod, normalizeAnalysis, normalizeBlocks, normalizeCv, toJobUI, toKitUI, toProfileUI } from "./ui";
 
@@ -33,7 +37,7 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function profileTerms(job: Job): string[] {
+function profileTerms(job: { title: string; keywords: string[] }): string[] {
   return unique([
     ...job.keywords,
     ...job.title.split(/\s+/).filter((word) => word.length > 3),
@@ -138,6 +142,125 @@ function buildSources(cv: KitCv, blocks: ExperienceBlock[]): KitSource[] {
   });
 }
 
+/**
+ * Build a real before/after diff between the Master Profile and the tailored
+ * CV. Only fields that actually changed are included, and every entry carries
+ * the JD terms (or adjacency) that justified it.
+ */
+export function buildChanges(
+  cv: KitCv,
+  profile: ProfileUI,
+  job: { title: string; keywords: string[] },
+  skillMatches: SkillMatch[] = [],
+): KitTextChange[] {
+  const changes: KitTextChange[] = [];
+  const terms = profileTerms(job);
+
+  const headlineBefore = profile.headline.trim();
+  const headlineAfter = (cv.headline ?? "").trim();
+  if (headlineAfter && headlineBefore !== headlineAfter) {
+    changes.push({
+      id: "headline",
+      kind: "headline",
+      label: "Headline",
+      before: headlineBefore || "(no headline)",
+      after: headlineAfter,
+      reasons: [`Positioned for "${job.title}".`],
+    });
+  }
+
+  const summaryBefore = profile.summary.trim();
+  const summaryAfter = (cv.summary ?? "").trim();
+  if (summaryAfter && summaryBefore !== summaryAfter) {
+    const lower = summaryAfter.toLowerCase();
+    const matched = job.keywords.filter((keyword) => lower.includes(keyword.toLowerCase())).slice(0, 4);
+    const adjacent = skillMatches
+      .filter((match) => match.kind === "adjacent" && lower.includes(match.skill.toLowerCase()))
+      .slice(0, 2);
+    changes.push({
+      id: "summary",
+      kind: "summary",
+      label: "Executive summary",
+      before: summaryBefore || "(no summary)",
+      after: summaryAfter,
+      reasons: unique([
+        ...matched.map((keyword) => `Mirrors the JD's ${keyword} requirement.`),
+        ...adjacent.map(
+          (match) => `Frames your ${match.related.join(", ")} work as transferable to ${match.skill}.`,
+        ),
+        ...(matched.length || adjacent.length ? [] : ["Rephrased for this job description."]),
+      ]),
+    });
+  }
+
+  const beforeSkills = unique([
+    ...profile.skills,
+    ...profile.experienceBlocks.flatMap((block) => block.skills),
+  ]);
+  const afterSkills = cv.skills ?? [];
+  const sameSkills =
+    beforeSkills.length === afterSkills.length &&
+    beforeSkills.every((skill, index) => skill.toLowerCase() === afterSkills[index]?.toLowerCase());
+  if (afterSkills.length && !sameSkills) {
+    const added = afterSkills.filter(
+      (skill) => !beforeSkills.some((before) => before.toLowerCase() === skill.toLowerCase()),
+    );
+    const beforeIndex = new Map(beforeSkills.map((skill, index) => [skill.toLowerCase(), index]));
+    const moved = afterSkills.filter((skill) => {
+      const index = beforeIndex.get(skill.toLowerCase());
+      return index !== undefined && index !== afterSkills.indexOf(skill);
+    });
+    changes.push({
+      id: "skills",
+      kind: "skills",
+      label: "Core competencies",
+      before: beforeSkills.slice(0, MAX_SKILLS).join(", "),
+      after: afterSkills.join(", "),
+      reasons: unique([
+        ...added.slice(0, 4).map((skill) => `Pulled "${skill}" forward because the JD names it.`),
+        ...(moved.length ? ["Reordered existing skills to match the JD's priorities."] : []),
+        ...(!added.length && !moved.length ? ["Kept the same skills, ordered for this JD."] : []),
+      ]),
+    });
+  }
+
+  for (const cvBlock of cv.blocks) {
+    const block = profile.experienceBlocks.find((item) => item.id === cvBlock.blockId);
+    if (!block) continue;
+    const adjacent = skillMatches
+      .filter(
+        (match) =>
+          match.kind === "adjacent" &&
+          match.related.some((related) =>
+            block.skills.some((skill) => skill.toLowerCase() === related.toLowerCase()),
+          ),
+      )
+      .map((match) => match.skill);
+
+    for (const bullet of cvBlock.bullets) {
+      const before = block.bullets[bullet.src];
+      if (before === undefined) continue;
+      const after = bullet.text;
+      if (before.trim() === after.trim()) continue;
+      const blockTerms = matchedTerms(block, terms).slice(0, 3);
+      changes.push({
+        id: `${block.id}-${bullet.src}`,
+        kind: "bullet",
+        label: `${block.title}${block.employer ? ` @ ${block.employer}` : ""}`,
+        before,
+        after,
+        reasons: unique([
+          ...blockTerms.map((term) => `JD keyword: ${term}.`),
+          ...adjacent.slice(0, 2).map((skill) => `Leads with adjacent evidence for ${skill}.`),
+          ...(blockTerms.length || adjacent.length ? [] : ["Tightened the wording for ATS scanning."]),
+        ]),
+      });
+    }
+  }
+
+  return changes;
+}
+
 function buildAnalysis(input: {
   job: Job;
   profile: ProfileUI;
@@ -149,8 +272,15 @@ function buildAnalysis(input: {
   passed: boolean;
   retries: number;
   verifier: string;
+  skillMatches?: SkillMatch[];
 }): KitAnalysis {
   const sources = buildSources(input.cv, input.profile.experienceBlocks);
+  const skillMatches =
+    input.skillMatches ??
+    classifyJobSkills(input.job.jdText, input.profile.skills, input.profile.skillProfile, [
+      ...input.job.keywords,
+      ...input.job.missing,
+    ]);
   const supported = [
     ...input.profile.skills,
     ...input.profile.experienceBlocks.flatMap((block) => block.skills),
@@ -176,6 +306,8 @@ function buildAnalysis(input: {
     factLock: { passed: input.passed, retries: input.retries, verifier: input.verifier },
     sourceBlocks: deepClone(input.profile.experienceBlocks),
     profileUpdatedAt: input.profile.updatedAt,
+    changes: buildChanges(input.cv, input.profile, input.job, skillMatches),
+    skillMatches,
   };
 }
 
@@ -210,7 +342,7 @@ function deterministicCopy(job: Job, profile: ProfileUI, cv: KitCv, selected: Ex
   };
 }
 
-function draftKit(job: Job, profile: ProfileUI) {
+function draftKit(job: Job, profile: ProfileUI, skillMatches?: SkillMatch[]) {
   if (!profile.experienceBlocks.length) {
     throw new KitError("Add at least one experience block to your Master Profile before tailoring.");
   }
@@ -267,6 +399,7 @@ function draftKit(job: Job, profile: ProfileUI) {
     passed: true,
     retries: 0,
     verifier: "deterministic",
+    skillMatches,
   });
 
   return {
@@ -296,56 +429,6 @@ const AiResult = z.object({
   omittedBlocks: z.array(z.object({ blockId: z.string(), reason: z.string() })).optional(),
   warnings: z.array(z.string()).optional(),
 });
-
-function llmConfig() {
-  const apiKey = process.env.LLM_API_KEY ?? process.env.OPENAI_API_KEY;
-  if (!apiKey || process.env.LLM_DISABLED === "1" || process.env.LLM_MODE === "off") return null;
-  return {
-    apiKey,
-    base: (process.env.LLM_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, ""),
-    model: process.env.LLM_MODEL ?? "gpt-4o-mini",
-  };
-}
-
-async function chatJson(system: string, user: string): Promise<unknown> {
-  const config = llmConfig();
-  if (!config) throw new KitError("AI tailoring is not configured.");
-
-  const response = await fetch(`${config.base}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-    signal: AbortSignal.timeout(50_000),
-  });
-
-  if (!response.ok) {
-    throw new KitError(`AI tailoring failed (${response.status}).`);
-  }
-
-  const payload = (await response.json()) as {
-    choices?: { message?: { content?: string } }[];
-  };
-  const content = payload.choices?.[0]?.message?.content ?? "";
-  const cleaned = content
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    throw new KitError("AI tailoring returned invalid JSON.");
-  }
-}
 
 function profileForPrompt(profile: ProfileUI) {
   return {
@@ -481,7 +564,7 @@ function sanitizeAiResult(
   };
 }
 
-async function aiDraft(job: Job, profile: ProfileUI): Promise<{
+async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[]): Promise<{
   cv: KitCv;
   analysis: KitAnalysis;
   coverLetter: string;
@@ -498,6 +581,7 @@ async function aiDraft(job: Job, profile: ProfileUI): Promise<{
     "- Every bullet must include the exact src index of the source bullet it rewrites.",
     "- Rephrase for relevance, but never add numbers, dates, employers, titles, technologies, or responsibilities that are not in that source bullet or the role's skills/summary.",
     "- Never claim a missing qualification.",
+    "- skillGuidance lists adjacent skills that are transferable and gaps that must not be claimed. You may mention an adjacent skill only as supporting context; never rewrite it as direct experience.",
     "- Keep 3-4 bullets per role and at most 4 roles.",
     "- Write a concise tailored summary and a complete kit: coverLetter, portfolioAngle, dm, followUp5, followUp12.",
     "- Do not use placeholders like [metric] or [add number].",
@@ -516,6 +600,13 @@ async function aiDraft(job: Job, profile: ProfileUI): Promise<{
         missingQualifications: job.missing,
       },
       profile: profileForPrompt(profile),
+      skillGuidance: {
+        exact: skillMatches.filter((match) => match.kind === "matched").map((match) => match.skill),
+        adjacent: skillMatches
+          .filter((match) => match.kind === "adjacent")
+          .map((match) => ({ skill: match.skill, related: match.related, effort: match.effort })),
+        gaps: skillMatches.filter((match) => match.kind === "gap").map((match) => match.skill),
+      },
     },
     null,
     2,
@@ -542,6 +633,7 @@ async function aiDraft(job: Job, profile: ProfileUI): Promise<{
         passed: true,
         retries,
         verifier: "deterministic",
+        skillMatches,
       });
       return { cv: result.cv, analysis, ...result.copy };
     }
@@ -591,15 +683,21 @@ export async function tailorJob(
 
   const profile = toProfileUI(profileRow);
   const wantsAi = options.mode !== "draft" && !!llmConfig();
+  const extraTerms = [...job.keywords, ...job.missing];
+  // Classify once per run. AI runs may enrich unknown gaps with the adjacency
+  // fallback; deterministic runs never call an LLM.
+  const skillMatches = wantsAi
+    ? await enrichSkillMatches(job.jdText, profile.skills, profile.skillProfile, extraTerms)
+    : classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, extraTerms);
   let generated: Awaited<ReturnType<typeof aiDraft>> | ReturnType<typeof draftKit>;
   let mode = "draft";
 
   if (wantsAi) {
     try {
-      generated = await aiDraft(job, profile);
+      generated = await aiDraft(job, profile, skillMatches);
       mode = "ai";
     } catch (error) {
-      const fallback = draftKit(job, profile);
+      const fallback = draftKit(job, profile, skillMatches);
       fallback.analysis.warnings = unique([
         ...fallback.analysis.warnings,
         `AI tailoring was unavailable (${error instanceof Error ? error.message : "unknown error"}). Used the deterministic draft instead.`,
@@ -607,7 +705,7 @@ export async function tailorJob(
       generated = fallback;
     }
   } else {
-    generated = draftKit(job, profile);
+    generated = draftKit(job, profile, skillMatches);
     if (options.mode !== "draft" && !llmConfig()) {
       generated.analysis.warnings = unique([
         ...generated.analysis.warnings,
@@ -768,6 +866,13 @@ export async function saveKitDraft(
   };
   const cvEdited = !!edits.cv;
 
+  // Manual saves never call an LLM, but the classification and the diff against
+  // the Master Profile must reflect the CV being saved right now.
+  const savedSkillMatches = classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, [
+    ...job.keywords,
+    ...job.missing,
+  ]);
+
   const analysis: KitAnalysis = baseAnalysis
     ? {
         ...baseAnalysis,
@@ -775,6 +880,8 @@ export async function saveKitDraft(
           ? { kitId: base.id, version: base.version, status: base.status === "Approved" ? "Approved" : "Draft" }
           : undefined,
         diff: base ? diffKit(base, trimmed) : undefined,
+        changes: buildChanges(cv, profile, job, savedSkillMatches),
+        skillMatches: savedSkillMatches,
         warnings: unique([
           ...baseAnalysis.warnings,
           ...(base?.status === "Approved"
@@ -797,6 +904,7 @@ export async function saveKitDraft(
         passed: true,
         retries: 0,
         verifier: "deterministic",
+        skillMatches: savedSkillMatches,
       });
 
   await db.$transaction(async (tx) => {

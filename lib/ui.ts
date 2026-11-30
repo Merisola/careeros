@@ -2,6 +2,7 @@ import type { ApiToken, Job, Kit, Profile } from "@prisma/client";
 import { addisDaysBetween } from "./dates";
 import { evaluateFit } from "./fit";
 import { parseHuntSettings } from "./settings";
+import { classifyJobSkills, parseSkillProfile } from "./skills";
 import type {
   ApiTokenUI,
   ExperienceBlock,
@@ -9,10 +10,12 @@ import type {
   KitAnalysis,
   KitCv,
   KitCvBlock,
+  KitTextChange,
   KitUI,
   MaterializedCv,
   PortfolioLink,
   ProfileUI,
+  SkillMatch,
   VerificationStatus,
 } from "./types";
 
@@ -238,6 +241,63 @@ export function normalizeCv(v: unknown): KitCv {
   };
 }
 
+function normalizeChanges(value: unknown): KitTextChange[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry, index) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    const before = asString(item.before);
+    const after = asString(item.after);
+    if (!before && !after) return [];
+    const kind = (["headline", "summary", "skills", "bullet"] as const).includes(
+      item.kind as KitTextChange["kind"],
+    )
+      ? (item.kind as KitTextChange["kind"])
+      : "bullet";
+    return [
+      {
+        id: asString(item.id) || `change-${index + 1}`,
+        kind,
+        label: asString(item.label),
+        before,
+        after,
+        reasons: asStringArray(item.reasons),
+      },
+    ];
+  });
+}
+
+function normalizeSkillMatches(value: unknown): SkillMatch[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    const skill = asString(item.skill);
+    if (!skill) return [];
+    const kind =
+      item.kind === "matched" || item.kind === "adjacent" || item.kind === "gap"
+        ? item.kind
+        : "gap";
+    const effort =
+      item.effort === "none" ||
+      item.effort === "quick" ||
+      item.effort === "moderate" ||
+      item.effort === "stretch"
+        ? item.effort
+        : "stretch";
+    return [
+      {
+        skill,
+        kind,
+        related: asStringArray(item.related),
+        effort,
+        learnable: item.learnable === true,
+        reason: asString(item.reason),
+      },
+    ];
+  });
+}
+
 export function normalizeAnalysis(v: unknown): KitAnalysis {
   const raw = (v ?? {}) as Record<string, unknown>;
   const reasons = (value: unknown) =>
@@ -324,6 +384,8 @@ export function normalizeAnalysis(v: unknown): KitAnalysis {
     approvedSnapshotAt: asString(raw.approvedSnapshotAt) || undefined,
     inheritedFrom,
     diff,
+    changes: normalizeChanges(raw.changes),
+    skillMatches: normalizeSkillMatches(raw.skillMatches),
   };
 }
 
@@ -340,6 +402,7 @@ export function toProfileUI(p: Profile): ProfileUI {
     targetCompensation: p.targetCompensation,
     portfolioLinks: normalizePortfolio(p.portfolioLinks),
     experienceBlocks: normalizeBlocks(p.blocks),
+    skillProfile: parseSkillProfile(p.settings),
     baseCv: p.baseCv ?? "",
     cvFormat: p.cvFormat ?? "",
     skills: Array.isArray(p.skills) ? p.skills : [],
@@ -457,6 +520,19 @@ export function toJobUI(
     profile.settings.dealbreakers,
   );
 
+  const skillMatches = classifyJobSkills(
+    job.jdText,
+    profile.skills,
+    profile.skillProfile,
+    [...job.keywords, ...job.missing],
+  );
+  const adjacentSkills = skillMatches
+    .filter((match) => match.kind === "adjacent")
+    .map((match) => match.skill);
+  const learnableSkills = skillMatches
+    .filter((match) => match.learnable && match.kind !== "matched")
+    .map((match) => match.skill);
+
   return {
     id: job.id,
     role: job.title,
@@ -472,6 +548,9 @@ export function toJobUI(
     url: job.url,
     matchedSkills: fit.matchedSkills,
     missingSkills: fit.missingSkills,
+    skillMatches,
+    adjacentSkills,
+    learnableSkills,
     jdSummary: jdSummary.slice(0, 180) + (jdSummary.length > 180 ? "…" : ""),
     jdText: job.jdText,
     latestKit,

@@ -177,14 +177,24 @@ export default function ProfileView({ profile, onEdit, showToast }: ProfileViewP
             <CardHeader title="Skills" icon="ph ph-lightning" className="px-0 pt-0" />
             <div className="mt-3 flex flex-wrap gap-1.5">
               {profile.skills.length > 0 ? (
-                profile.skills.map((skill) => (
-                  <span
-                    key={skill}
-                    className="rounded-md border border-indigo-500/20 bg-indigo-500/[0.07] px-2 py-1 text-[11px] text-indigo-200"
-                  >
-                    {skill}
-                  </span>
-                ))
+                profile.skills.map((skill) => {
+                  const entry = profile.skillProfile.skills.find(
+                    (item) => item.skill.toLowerCase() === skill.toLowerCase(),
+                  );
+                  return (
+                    <span
+                      key={skill}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/20 bg-indigo-500/[0.07] px-2 py-1 text-[11px] text-indigo-200"
+                    >
+                      {skill}
+                      {entry ? (
+                        <span className="font-mono text-[9px] uppercase text-indigo-400/70">
+                          {entry.level}
+                        </span>
+                      ) : null}
+                    </span>
+                  );
+                })
               ) : (
                 <p className="text-xs leading-relaxed text-zinc-500">
                   No skills yet. Tags from experience blocks also count toward fit.
@@ -192,6 +202,36 @@ export default function ProfileView({ profile, onEdit, showToast }: ProfileViewP
               )}
             </div>
           </Card>
+
+          {(profile.skillProfile.adjacent.length > 0 || profile.skillProfile.growth.length > 0) && (
+            <Card className="card-pad">
+              <CardHeader
+                title="Adjacent & growth"
+                icon="ph ph-seedling"
+                className="px-0 pt-0"
+              />
+              <div className="mt-3 space-y-2">
+                {profile.skillProfile.adjacent.map((entry) => (
+                  <div key={entry.skill} className="text-xs leading-relaxed text-zinc-400">
+                    <span className="text-zinc-200 font-medium">{entry.skill}</span>
+                    <span className="text-zinc-500"> ← </span>
+                    <span className="text-indigo-300">{entry.related.join(", ")}</span>
+                  </div>
+                ))}
+                {profile.skillProfile.growth.map((entry) => (
+                  <div
+                    key={`${entry.skill}-${entry.since}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-borderSubtle bg-canvas/50 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="text-zinc-300">{entry.skill}</span>
+                    <span className="font-mono text-[10px] uppercase text-emerald-300">
+                      {entry.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
 
           <Card className="card-pad">
             <CardHeader

@@ -9,6 +9,7 @@ import { extractJob } from "@/lib/extract";
 import { createJobDetailed, fetchJobPage } from "@/lib/jobs";
 import { handleRpc } from "@/lib/mcp";
 import { mergeHuntSettings } from "@/lib/settings";
+import { parseSkillProfile, withHuntSettings, withSkillProfile } from "@/lib/skills";
 import { isJobStatus } from "@/lib/statuses";
 import {
   KitError,
@@ -29,12 +30,14 @@ import {
 import type {
   ApiTokenUI,
   ExperienceBlock,
+  GrowthStatus,
   JobUI,
   KitCv,
   KitSection,
   KitUI,
   PortfolioLink,
   ProfileUI,
+  SkillProfile,
   VerificationStatus,
 } from "@/lib/types";
 
@@ -373,10 +376,87 @@ export async function saveProfile(input: {
 
 export async function saveHuntSettings(patch: unknown): Promise<ActionResult<ProfileUI>> {
   const current = await getProfile();
-  const settings = mergeHuntSettings(current.settings, patch);
+  const settings = withHuntSettings(current.settings, mergeHuntSettings(current.settings, patch));
   const updated = await db.profile.update({
     where: { handle: current.handle },
-    data: { settings },
+    data: { settings: settings as Prisma.InputJsonValue },
+  });
+
+  revalidatePath("/");
+  return { ok: true, data: toProfileUI(updated) };
+}
+
+/**
+ * Save the living skill profile (levels, evidence, adjacency, growth log)
+ * inside the existing settings JSON so no database migration is needed.
+ */
+export async function saveSkillProfile(input: unknown): Promise<ActionResult<ProfileUI>> {
+  const current = await getProfile();
+  const skillProfile = parseSkillProfile(input);
+  const skills = [
+    ...new Set([
+      ...skillProfile.skills.map((entry) => entry.skill),
+      ...skillProfile.growth
+        .filter((entry) => entry.status === "learned")
+        .map((entry) => entry.skill),
+    ]),
+  ];
+  const updated = await db.profile.update({
+    where: { handle: current.handle },
+    data: {
+      skills,
+      settings: withSkillProfile(current.settings, skillProfile) as Prisma.InputJsonValue,
+    },
+  });
+
+  revalidatePath("/");
+  return { ok: true, data: toProfileUI(updated) };
+}
+
+/**
+ * Upsert one growth-log entry. Marking a skill "learned" also promotes it to
+ * the verified skills list so the tailoring engine can use it as real evidence.
+ */
+export async function trackSkillGrowth(input: {
+  skill: string;
+  status: GrowthStatus;
+  note?: string;
+}): Promise<ActionResult<ProfileUI>> {
+  const skill = (input.skill ?? "").trim();
+  if (!skill) return { ok: false, error: "Enter a skill first." };
+  if (!["learning", "ready-to-add", "learned"].includes(input.status)) {
+    return { ok: false, error: "Invalid growth status." };
+  }
+
+  const current = await getProfile();
+  const skillProfile = parseSkillProfile(current.settings);
+  const key = skill.toLowerCase();
+  const existing = skillProfile.growth.find((entry) => entry.skill.toLowerCase() === key);
+  const entry = {
+    skill,
+    status: input.status,
+    since: existing?.since ?? new Date().toISOString().slice(0, 10),
+    ...(input.note !== undefined
+      ? { note: input.note.trim() }
+      : existing?.note
+        ? { note: existing.note }
+        : {}),
+  };
+  const growth = [
+    ...skillProfile.growth.filter((item) => item.skill.toLowerCase() !== key),
+    entry,
+  ];
+  const skills =
+    input.status === "learned" && !current.skills.some((item) => item.toLowerCase() === key)
+      ? [...current.skills, skill]
+      : current.skills;
+
+  const updated = await db.profile.update({
+    where: { handle: current.handle },
+    data: {
+      skills,
+      settings: withSkillProfile(current.settings, { ...skillProfile, growth }) as Prisma.InputJsonValue,
+    },
   });
 
   revalidatePath("/");
@@ -519,6 +599,8 @@ export async function saveProfileJson(json: string): Promise<ActionResult<Profil
   }
 
   const current = await getProfile();
+  const skillProfile =
+    parsed.skillProfile !== undefined ? parseSkillProfile(parsed.skillProfile) : null;
   const updated = await db.profile.update({
     where: { handle: current.handle },
     data: {
@@ -547,6 +629,9 @@ export async function saveProfileJson(json: string): Promise<ActionResult<Profil
       ...(blockSource !== undefined ? { blocks: normalizeBlocks(blockSource) } : {}),
       ...(parsed.portfolioLinks !== undefined
         ? { portfolioLinks: normalizePortfolio(parsed.portfolioLinks) }
+        : {}),
+      ...(skillProfile
+        ? { settings: withSkillProfile(current.settings, skillProfile) as Prisma.InputJsonValue }
         : {}),
     },
   });

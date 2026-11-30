@@ -10,6 +10,7 @@ import {
 } from "@/app/actions";
 import type { JobUI, KitCv, KitSection, KitUI, ProfileUI, ToastTone } from "@/lib/types";
 import { JOB_STATUSES, STATUS_STYLES } from "./constants";
+import KitChanges from "./KitChanges";
 import { addDays, cn, copyText, formatDate } from "./utils";
 
 type KitStudioProps = {
@@ -17,12 +18,13 @@ type KitStudioProps = {
   profile: ProfileUI;
   showToast: (message: string, tone?: ToastTone) => void;
   onJobUpdated: (job: JobUI) => void;
+  onProfileUpdated: (profile: ProfileUI) => void;
   onBack: () => void;
   onOpenBrain: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 };
 
-type KitTab = "cv" | "portfolio" | "outreach" | "followup" | "apply";
+type KitTab = "cv" | "changes" | "portfolio" | "outreach" | "followup" | "apply";
 
 function fitCopy(job: JobUI) {
   if (job.fitScore === null) {
@@ -55,6 +57,7 @@ export default function KitStudio({
   profile,
   showToast,
   onJobUpdated,
+  onProfileUpdated,
   onBack,
   onOpenBrain,
   onDirtyChange,
@@ -143,6 +146,13 @@ export default function KitStudio({
     return block ? [{ cvBlock, block }] : [];
   });
   const skills = cv.skills?.length ? cv.skills : job.matchedSkills;
+  const skillMatches = analysis?.skillMatches?.length ? analysis.skillMatches : job.skillMatches;
+  const adjacentTerms = skillMatches
+    .filter((match) => match.kind === "adjacent")
+    .map((match) => match.skill);
+  const learnableTerms = skillMatches
+    .filter((match) => match.learnable && match.kind !== "matched")
+    .map((match) => match.skill);
   const editableBlocks = editableCv.blocks.flatMap((cvBlock) => {
     const block = profile.experienceBlocks.find((item) => item.id === cvBlock.blockId);
     return block ? [{ cvBlock, block }] : [];
@@ -361,6 +371,7 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
 
   const tabs: Array<{ id: KitTab; label: string; icon: string; iconColor: string }> = [
     { id: "cv", label: "Tailored CV (ATS PDF)", icon: "ph ph-file-pdf", iconColor: "text-indigo-400" },
+    { id: "changes", label: "Changes", icon: "ph ph-git-diff", iconColor: "text-lime-400" },
     { id: "portfolio", label: "Portfolio Highlights", icon: "ph ph-folders", iconColor: "text-emerald-400" },
     { id: "outreach", label: "Cover Letter & LinkedIn DM", icon: "ph ph-paper-plane-tilt", iconColor: "text-sky-400" },
     { id: "followup", label: "Follow-Up Sequence (Day 5 / 12)", icon: "ph ph-envelope-open", iconColor: "text-amber-400" },
@@ -543,6 +554,18 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                       : "none"}
                   </span>
                 </div>
+                <div>
+                  <span className="text-zinc-500">Adjacent (transferable): </span>
+                  <span className="text-indigo-300">
+                    {adjacentTerms.length ? adjacentTerms.join(", ") : "none"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-zinc-500">Learnable quick wins: </span>
+                  <span className="text-lime-300">
+                    {learnableTerms.length ? learnableTerms.join(", ") : "none"}
+                  </span>
+                </div>
               </div>
               {analysis.selectedBlocks.length > 0 && (
                 <div className="space-y-1">
@@ -640,6 +663,22 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                 className="px-2 py-0.5 rounded-md text-[11px] bg-amber-500/10 text-amber-300 border border-amber-500/20"
               >
                 ! Flag: {gap}
+              </span>
+            ))}
+            {adjacentTerms.map((skill) => (
+              <span
+                key={skill}
+                className="px-2 py-0.5 rounded-md text-[11px] bg-indigo-500/10 text-indigo-300 border border-indigo-500/20"
+              >
+                ≈ Adjacent: {skill}
+              </span>
+            ))}
+            {learnableTerms.map((skill) => (
+              <span
+                key={skill}
+                className="px-2 py-0.5 rounded-md text-[11px] bg-lime-500/10 text-lime-300 border border-lime-500/20"
+              >
+                + Learn: {skill}
               </span>
             ))}
           </div>
@@ -832,6 +871,17 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
             </button>
           </div>
         </div>
+      )}
+
+      {tab === "changes" && (
+        <KitChanges
+          job={job}
+          analysis={analysis}
+          profile={profile}
+          showToast={showToast}
+          onProfileUpdated={onProfileUpdated}
+          onOpenBrain={onOpenBrain}
+        />
       )}
 
       {tab === "portfolio" && (

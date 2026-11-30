@@ -207,11 +207,25 @@ function tailorJob(id){if(!cfg()){toast("Set your app URL first");return}
  fetch(ep()+"/api/jobs/"+id+"/tailor",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.br.token},body:JSON.stringify({mode:"ai"})}).then(function(r){return r.json().catch(function(){return{}}).then(function(d){if(!r.ok)throw new Error(d.error||"Tailoring failed");return d})}).then(function(d){var j=J(id);if(d.job&&d.job.kits)j.kits=d.job.kits;if(d.kit)j.kitV=d.kit.id;save();dr();toast("Draft kit v"+d.kit.version+" generated. Review, then approve.")}).catch(function(e){toast(e.message||"Tailoring failed")})}
 function approveKit(jobId,kitId){if(!cfg()){toast("Set your app URL first");return}
  fetch(ep()+"/api/jobs/"+jobId+"/kits/"+kitId+"/approve",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.br.token}}).then(function(r){return r.json().catch(function(){return{}}).then(function(d){if(!r.ok)throw new Error(d.error||"Approval failed");return d})}).then(function(d){var j=J(jobId);if(d&&d.kits)j.kits=d.kits;save();dr();toast("Approved kit version")}).catch(function(e){toast(e.message||"Approval failed")})}
-function dr(){var j=J(openId);ensureEdit(j);var k=kit(j),T=[["fit","Fit"],["jd","Job description"],["cv","CV"],["port","Portfolio"],["letter","Letter"],["dm","Outreach"],["fu","Follow-ups"],["det","Details"]],b;
+function changesTab(j){var k=curKit(j);
+ if(!k||!k.analysis)return '<div class="note">Tailor a kit first to see how it differs from your master profile.</div>';
+ var a=k.analysis,ch=a.changes||[],sm=a.skillMatches||[];
+ function grp(kind){return sm.filter(function(m){return m.kind===kind})}
+ var matched=grp("matched"),adjacent=grp("adjacent"),gaps=grp("gap");
+ var head='<div class="p"><b>What changed vs your master profile</b><div class="note" style="margin:6px 0">Struck text comes from your profile; highlighted text is the tailored wording. Nothing new is invented.</div></div>';
+ if(!ch.length)head+='<div class="note">No textual rewording in this version — it reorders verified facts without changing words. Tailor with AI or edit the CV to see a diff.</div>';
+ var diff=ch.map(function(c){return '<div class="p" style="margin:8px 0"><b>'+esc(c.label||c.kind)+'</b><div style="margin:6px 0"><div class="note" style="color:var(--r)">− '+esc(c.before)+'</div><div class="note" style="color:var(--g)">+ '+esc(c.after)+'</div></div>'+(c.reasons&&c.reasons.length?'<div class="note">'+(c.reasons.map(esc).join(" · "))+'</div>':"")+'</div>'}).join("");
+ var skillHtml='<div class="p"><b>Skill match</b><div class="chips" style="margin:8px 0">'+(matched.length?'<span class="chip y">'+matched.length+' exact</span>':"")+(adjacent.length?'<span class="chip">'+adjacent.length+' adjacent</span>':"")+(gaps.length?'<span class="chip">'+gaps.length+' gaps</span>':"")+'</div>';
+ var list=sm.map(function(m){return '<div class="note" style="margin:4px 0"><b>'+esc(m.skill)+'</b> · '+(m.kind==="matched"?"exact":m.kind==="adjacent"?"adjacent ("+esc((m.related||[]).join(", "))+")":"gap")+(m.learnable&&m.kind!=="matched"?" · quick win":"")+'</div>'}).join("");
+ skillHtml+=(list||'<div class="note">No skill overlap found yet.</div>')+'</div>';
+ return head+diff+skillHtml}
+
+function dr(){var j=J(openId);ensureEdit(j);var k=kit(j),T=[["fit","Fit"],["jd","Job description"],["cv","CV"],["chg","Changes"],["port","Portfolio"],["letter","Letter"],["dm","Outreach"],["fu","Follow-ups"],["det","Details"]],b;
  if(tab==="fit")b=(dbk(j)?'<div class="p" style="border-color:var(--r)"><b>Dealbreaker: '+dbk(j)+'</b><div class="note" style="margin:4px 0 0">Skip this one, or fix its details if this is wrong.</div></div>':"")+(j.review?'<div class="p" style="border-color:var(--w)"><b>Needs review</b><div class="note" style="margin:4px 0 0">Only a link or a very short text was captured. Paste the JD in Details or re-clip.</div></div>':"")+(unv(j).length?'<div class="p" style="border-color:var(--w)"><b>Unverified: '+unv(j).join(', ')+'</b><div class="note" style="margin:4px 0 0">Not found in the posting. Check Details before you apply.</div></div>':"")+res(j.an)+'<div class="note">Gaps are flagged, never invented. Kits only reframe facts from your master profile.</div>';
  else if(tab==="det")b=det(j);
  else if(tab==="fu")b=followupTab(j);
  else if(tab==="cv")b=cvTab(j);
+ else if(tab==="chg")b=changesTab(j);
  else if(tab==="jd")b=jdTab(j);
  else if(tab==="letter")b=letterTab(j);
  else if(tab==="dm")b=dmTab(j);
@@ -330,7 +344,7 @@ function fromApi(a){var d=a.jdText||a.description||a.text||"",j=job(a.id,a.compa
  return j}
 function push(j,p){if(cfg())api("/api/jobs/"+j.id,{m:"PATCH",b:p}).catch(function(){toast("Sync failed. Saved on this device.")})}
 function applyProfile(p){if(!p)return;if(p.name)S.name=p.name;S.base=p.baseCv||"";S.fmt=(p.cvFormat||"").split("\n").map(function(x){return x.trim()}).filter(Boolean);S.sk=p.skills||[];S.mcpSecret=p.mcpSecret||"";if(Array.isArray(p.experienceBlocks))S.blocks=p.experienceBlocks;dictSync();
- if(p.settings){if(typeof p.settings.weeklyGoal==="number")S.set.goal=Math.max(1,Math.min(99,Math.round(p.settings.weeklyGoal)));var d=p.settings.dealbreakers||{};S.db.eth=!!d.requireHiresEthiopia;S.db.pay=(d.minPayUsdMonth==null)?"":d.minPayUsdMonth;S.db.gap=(d.maxTzGapHours==null)?"":d.maxTzGapHours;S.db.ct=(Array.isArray(d.contractTypes)?d.contractTypes:[]).slice()}}
+ if(p.settings){if(typeof p.settings.weeklyGoal==="number")S.set.goal=Math.max(1,Math.min(99,Math.round(p.settings.weeklyGoal)));var d=p.settings.dealbreakers||{};S.db.eth=!!d.requireHiresEthiopia;S.db.pay=(d.minPayUsdMonth==null)?"":d.minPayUsdMonth;S.db.gap=(d.maxTzGapHours==null)?"":d.maxTzGapHours;S.db.ct=(Array.isArray(d.contractTypes)?d.contractTypes:[]).slice()}if(p.skillProfile)S.skillProfile=p.skillProfile;}
 function pull(){if(!cfg())return;
  api("/api/jobs").then(function(r){var l=r.jobs||r;if(!Array.isArray(l))return;S.jobs=l.map(fromApi);S.fetchedAt=new Date().toISOString();save();render()}).catch(function(){toast("Offline: showing your saved copy")});
  api("/api/profile").then(function(p){applyProfile(p);save();render()}).catch(function(){})}

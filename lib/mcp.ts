@@ -5,6 +5,7 @@ import { extractJob } from "@/lib/extract";
 import { verifyCv } from "@/lib/guardrails";
 import { createJobDetailed, fetchJobPage, getProgress, listJobs, pendingFollowUps } from "@/lib/jobs";
 import { mergeHuntSettings } from "@/lib/settings";
+import { parseSkillProfile, withHuntSettings, withSkillProfile } from "@/lib/skills";
 import { isJobStatus, JOB_STATUSES } from "@/lib/statuses";
 import { KitError, approveKitVersion, tailorJob, updateApplicationTracking } from "@/lib/tailor";
 import {
@@ -578,14 +579,15 @@ export async function callTool(name: string, a: any): Promise<unknown> {
       const goal = Number(a.weekly_goal);
       if (!Number.isFinite(goal)) throw new Error("weekly_goal must be a number");
       const profile = await getProfile();
-      const settings = mergeHuntSettings(profile.settings, {
-        weeklyGoal: goal,
-      });
+      const settings = withHuntSettings(
+        profile.settings,
+        mergeHuntSettings(profile.settings, { weeklyGoal: goal }),
+      );
       await db.profile.update({
         where: { handle: profile.handle },
-        data: { settings },
+        data: { settings: settings as Prisma.InputJsonValue },
       });
-      return { weeklyGoal: settings.weeklyGoal };
+      return { weeklyGoal: (settings as { weeklyGoal: number }).weeklyGoal };
     }
 
     case "get_progress":
@@ -877,10 +879,10 @@ export async function callTool(name: string, a: any): Promise<unknown> {
       const patch: Record<string, unknown> = {};
       if (typeof a.weekly_goal === "number") patch.weeklyGoal = a.weekly_goal;
       if (a.dealbreakers !== undefined) patch.dealbreakers = a.dealbreakers;
-      const settings = mergeHuntSettings(current.settings, patch);
+      const settings = withHuntSettings(current.settings, mergeHuntSettings(current.settings, patch));
       await db.profile.update({
         where: { handle: current.handle },
-        data: { settings },
+        data: { settings: settings as Prisma.InputJsonValue },
       });
       return { settings };
     }
@@ -987,6 +989,8 @@ export async function callTool(name: string, a: any): Promise<unknown> {
       }
 
       const current = await getProfile();
+      const skillProfile =
+        parsed.skillProfile !== undefined ? parseSkillProfile(parsed.skillProfile) : null;
       const updated = await db.profile.update({
         where: { handle: current.handle },
         data: {
@@ -1012,6 +1016,9 @@ export async function callTool(name: string, a: any): Promise<unknown> {
           ...(blockSource !== undefined ? { blocks: normalizeBlocks(blockSource) } : {}),
           ...(parsed.portfolioLinks !== undefined
             ? { portfolioLinks: normalizePortfolio(parsed.portfolioLinks) }
+            : {}),
+          ...(skillProfile
+            ? { settings: withSkillProfile(current.settings, skillProfile) as Prisma.InputJsonValue }
             : {}),
         },
       });

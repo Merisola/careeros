@@ -3,6 +3,7 @@ import { requireApiAuth } from "@/lib/auth";
 import { db, getProfile } from "@/lib/db";
 import { readJsonBody } from "@/lib/http";
 import { mergeHuntSettings } from "@/lib/settings";
+import { parseSkillProfile, withHuntSettings, withSkillProfile } from "@/lib/skills";
 import { normalizeBlocks, normalizePortfolio, toProfileUI } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
@@ -81,8 +82,25 @@ export async function PUT(req: NextRequest) {
     data.portfolioLinks = normalizePortfolio(body.portfolioLinks);
   }
 
+  const settingsHasSkillProfile =
+    !!body.settings &&
+    typeof body.settings === "object" &&
+    !Array.isArray(body.settings) &&
+    "skillProfile" in (body.settings as Record<string, unknown>);
+  const skillProfile =
+    body.skillProfile !== undefined
+      ? parseSkillProfile(body.skillProfile)
+      : settingsHasSkillProfile
+        ? parseSkillProfile(body.settings)
+        : null;
+
   if (body.settings !== undefined) {
-    data.settings = mergeHuntSettings(current.settings, body.settings);
+    // Hunt settings and the skill profile share the settings JSON; merging must
+    // not drop whichever one this request does not mention.
+    const merged = withHuntSettings(current.settings, mergeHuntSettings(current.settings, body.settings));
+    data.settings = skillProfile ? withSkillProfile(merged, skillProfile) : merged;
+  } else if (skillProfile) {
+    data.settings = withSkillProfile(current.settings, skillProfile);
   }
 
   if (Object.keys(data).length === 0) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeBlocks, formatBlockPeriod, mergeDuplicateBlocks, materializeCv } from "./ui";
+import { normalizeBlocks, formatBlockPeriod, mergeDuplicateBlocks, materializeCv, normalizeAnalysis } from "./ui";
 import type { ExperienceBlock, KitCv } from "./types";
 
 const legacy = [
@@ -210,5 +210,43 @@ describe("materializeCv", () => {
   it("drops blocks with unknown ids", () => {
     const cv: KitCv = { blocks: [{ blockId: "nope", bullets: [{ text: "x", src: 0 }] }] };
     expect(materializeCv(cv, blocks).blocks).toEqual([]);
+  });
+});
+
+describe("normalizeAnalysis changes & skillMatches", () => {
+  it("parses the master-profile diff and skill classification", () => {
+    const analysis = normalizeAnalysis({
+      changes: [
+        {
+          id: "headline",
+          kind: "headline",
+          label: "Headline",
+          before: "Technical Project Manager",
+          after: "Technical Project Manager • delivery",
+          reasons: ["Positioned for the role."],
+        },
+        { kind: "bullet", label: "B", before: "old", after: "new" },
+      ],
+      skillMatches: [
+        { skill: "React", kind: "matched", effort: "none", learnable: false },
+        { skill: "GraphQL", kind: "adjacent", related: ["rest"], effort: "quick", learnable: true },
+        { skill: "SAP", kind: "gap", effort: "stretch" },
+      ],
+    });
+
+    expect(analysis.changes).toHaveLength(2);
+    expect(analysis.changes![0].kind).toBe("headline");
+    expect(analysis.changes![0].reasons).toEqual(["Positioned for the role."]);
+
+    expect(analysis.skillMatches).toHaveLength(3);
+    expect(analysis.skillMatches![1].kind).toBe("adjacent");
+    expect(analysis.skillMatches![1].learnable).toBe(true);
+    expect(analysis.skillMatches![2].kind).toBe("gap");
+  });
+
+  it("tolerates missing or malformed entries", () => {
+    const analysis = normalizeAnalysis({ changes: "nope", skillMatches: [{ skill: "" }] });
+    expect(analysis.changes).toEqual([]);
+    expect(analysis.skillMatches).toEqual([]);
   });
 });

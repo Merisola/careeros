@@ -226,6 +226,7 @@ export default function CareerOSApp({
             profile={profile}
             showToast={showToast}
             onJobUpdated={handleJobUpdated}
+            onProfileUpdated={handleProfileUpdated}
             onBack={() => setView("vault")}
             onOpenBrain={() => setView("brain")}
             onDirtyChange={setDirty}

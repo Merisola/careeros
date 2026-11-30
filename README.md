@@ -73,9 +73,9 @@ Overrides (optional, defaults shown):
 | --- | --- |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` |
-| `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `GEMINI_MODEL` | `gemini-3.8-flash` |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-| `OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` |
+| `OPENROUTER_MODEL` | `google/gemma-4-26b-a4b-it:free` |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` |
 
 Free-tier model IDs rotate and deprecate — pin them via the `*_MODEL` vars when

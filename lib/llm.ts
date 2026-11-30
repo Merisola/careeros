@@ -56,7 +56,7 @@ const PROVIDER_DEFS: ProviderDef[] = [
     modelEnv: "GEMINI_MODEL",
     baseEnv: "GEMINI_BASE_URL",
     defaultBase: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-3.8-flash",
   },
   {
     name: "openrouter",
@@ -64,7 +64,7 @@ const PROVIDER_DEFS: ProviderDef[] = [
     modelEnv: "OPENROUTER_MODEL",
     baseEnv: "OPENROUTER_BASE_URL",
     defaultBase: "https://openrouter.ai/api/v1",
-    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+    defaultModel: "google/gemma-4-26b-a4b-it:free",
   },
 ];
 
@@ -120,8 +120,53 @@ export type ChatJsonOptions = {
 };
 
 function extractContent(payload: unknown): string {
-  const parsed = payload as { choices?: { message?: { content?: string } }[] };
-  return parsed.choices?.[0]?.message?.content ?? "";
+  const parsed = payload as {
+    choices?: {
+      message?: { content?: string; reasoning?: string; reasoning_content?: string };
+    }[];
+  };
+  const message = parsed.choices?.[0]?.message;
+  if (!message) return "";
+  // Reasoning models (e.g. Groq gpt-oss) can leave `content` empty and put the
+  // answer in a reasoning field. Prefer content, fall back to reasoning.
+  return message.content || message.reasoning || message.reasoning_content || "";
+}
+
+/**
+ * Some reasoning models wrap the JSON in prose or emit it after a reasoning
+ * preamble. If the whole body isn't clean JSON, recover the first balanced
+ * `{...}` object before giving up.
+ */
+function parseJsonLoose(text: string): unknown {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    if (start === -1) throw new Error("no JSON object found");
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < cleaned.length; i += 1) {
+      const ch = cleaned[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) return JSON.parse(cleaned.slice(start, i + 1));
+      }
+    }
+    throw new Error("unbalanced JSON object");
+  }
 }
 
 export async function chatJson(
@@ -166,14 +211,9 @@ export async function chatJson(
       }
 
       const content = extractContent(await response.json());
-      const cleaned = content
-        .trim()
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/\s*```$/, "");
-
       let parsed: unknown;
       try {
-        parsed = JSON.parse(cleaned);
+        parsed = parseJsonLoose(content);
       } catch {
         errors.push(`${provider.name}: invalid JSON`);
         continue;

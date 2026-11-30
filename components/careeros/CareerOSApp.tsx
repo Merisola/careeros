@@ -67,7 +67,7 @@ export default function CareerOSApp({
     setToasts((prev) => [...prev, { id, message, tone }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((toast) => toast.id !== id));
-    }, 2800);
+    }, 4000);
   }, []);
 
   useEffect(() => {

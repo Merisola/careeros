@@ -28,8 +28,8 @@ export type ChatJsonResult = {
  * Worst case is ~TOTAL_BUDGET_MS no matter how many providers are configured,
  * so interactive calls don't leave a user staring at a spinner for a minute.
  */
-const PER_ATTEMPT_MS = 10_000;
-const TOTAL_BUDGET_MS = 25_000;
+const PER_ATTEMPT_MS = 15_000;
+const TOTAL_BUDGET_MS = 35_000;
 
 type ProviderDef = {
   name: string;
@@ -133,39 +133,124 @@ function extractContent(payload: unknown): string {
 }
 
 /**
- * Some reasoning models wrap the JSON in prose or emit it after a reasoning
- * preamble. If the whole body isn't clean JSON, recover the first balanced
- * `{...}` object before giving up.
+ * Reasoning models occasionally emit almost-valid JSON (trailing commas, a
+ * stray quote between array elements). Strip trailing commas, and if the whole
+ * body isn't clean JSON, recover the first balanced `{...}` object before
+ * giving up.
  */
+function stripTrailingCommas(text: string): string {
+  return text.replace(/,(\s*[}\]])/g, "$1");
+}
+
 function parseJsonLoose(text: string): unknown {
   const cleaned = text
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "");
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf("{");
-    if (start === -1) throw new Error("no JSON object found");
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let i = start; i < cleaned.length; i += 1) {
-      const ch = cleaned[i];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) return JSON.parse(cleaned.slice(start, i + 1));
+
+  for (const candidate of [cleaned, stripTrailingCommas(cleaned)]) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try the next repair
+    }
+  }
+
+  const start = cleaned.indexOf("{");
+  if (start === -1) throw new Error("no JSON object found");
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        const slice = cleaned.slice(start, i + 1);
+        try {
+          return JSON.parse(slice);
+        } catch {
+          return JSON.parse(stripTrailingCommas(slice));
+        }
       }
     }
-    throw new Error("unbalanced JSON object");
+  }
+  throw new Error("unbalanced JSON object");
+}
+
+type ProviderAttempt =
+  | { ok: true; data: unknown }
+  | { ok: false; kind: "http" | "json" | "schema" | "error"; message: string };
+
+async function callProvider(
+  provider: LlmProvider,
+  system: string,
+  user: string,
+  timeoutMs: number,
+  validate?: (data: unknown) => void,
+): Promise<ProviderAttempt> {
+  try {
+    const response = await fetch(`${provider.base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        temperature: 0.2,
+        // Reasoning models (e.g. Groq gpt-oss) spend their output budget on a
+        // chain-of-thought; a generous cap stops them from truncating the JSON.
+        max_tokens: 16_384,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!response.ok) {
+      return { ok: false, kind: "http", message: `HTTP ${response.status}` };
+    }
+
+    const content = extractContent(await response.json());
+    let parsed: unknown;
+    try {
+      parsed = parseJsonLoose(content);
+    } catch {
+      return { ok: false, kind: "json", message: "invalid JSON" };
+    }
+
+    if (validate) {
+      try {
+        validate(parsed);
+      } catch (error) {
+        return {
+          ok: false,
+          kind: "schema",
+          message: error instanceof Error ? error.message : "invalid schema",
+        };
+      }
+    }
+
+    return { ok: true, data: parsed };
+  } catch (error) {
+    const message =
+      error instanceof Error && error.name === "TimeoutError"
+        ? "timeout"
+        : error instanceof Error
+          ? error.message
+          : "unknown error";
+    return { ok: false, kind: "error", message };
   }
 }
 
@@ -184,66 +269,33 @@ export async function chatJson(
   for (const provider of providers) {
     const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
     if (remaining <= 0) break;
-    const timeoutMs = Math.min(PER_ATTEMPT_MS, remaining);
     tried.push(provider.name);
 
-    try {
-      const response = await fetch(`${provider.base}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${provider.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: provider.model,
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+    // Retry soft failures (invalid JSON / schema) once on the same provider;
+    // the reasoning models flake intermittently but usually recover.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const remainingAttempt = TOTAL_BUDGET_MS - (Date.now() - started);
+      if (remainingAttempt <= 0) break;
+      const timeoutMs = Math.min(PER_ATTEMPT_MS, remainingAttempt);
 
-      if (!response.ok) {
-        errors.push(`${provider.name}: HTTP ${response.status}`);
-        continue;
+      const result = await callProvider(provider, system, user, timeoutMs, options.validate);
+
+      if (result.ok) {
+        return {
+          data: result.data,
+          provider: provider.name,
+          fallbacks: tried.slice(0, -1),
+          ms: Date.now() - started,
+        };
       }
 
-      const content = extractContent(await response.json());
-      let parsed: unknown;
-      try {
-        parsed = parseJsonLoose(content);
-      } catch {
-        errors.push(`${provider.name}: invalid JSON`);
-        continue;
+      if (result.kind === "http" || result.kind === "error") {
+        errors.push(`${provider.name}: ${result.message}`);
+        break; // hard failure — move to the next provider
       }
 
-      if (options.validate) {
-        try {
-          options.validate(parsed);
-        } catch (error) {
-          errors.push(
-            `${provider.name}: ${error instanceof Error ? error.message : "invalid schema"}`,
-          );
-          continue;
-        }
-      }
-
-      return {
-        data: parsed,
-        provider: provider.name,
-        fallbacks: tried.slice(0, -1),
-        ms: Date.now() - started,
-      };
-    } catch (error) {
-      const message =
-        error instanceof Error && error.name === "TimeoutError"
-          ? "timeout"
-          : error instanceof Error
-            ? error.message
-            : "unknown error";
-      errors.push(`${provider.name}: ${message}`);
+      // soft failure (json / schema): retry once, then move on
+      if (attempt === 1) errors.push(`${provider.name}: ${result.message}`);
     }
   }
 

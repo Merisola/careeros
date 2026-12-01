@@ -64,7 +64,7 @@ with fact-lock still enforced.
 
 Providers are tried in order **Groq → Gemini → OpenRouter** (then a legacy
 `LLM_API_KEY`/`OPENAI_API_KEY` if set) and the first success wins. Each attempt
-times out after 10s and the whole request is capped at a 25s shared budget, so
+times out after 15s and the whole request is capped at a 35s shared budget, so
 a slow or rate-limited provider rolls to the next instead of hanging the UI.
 
 Overrides (optional, defaults shown):

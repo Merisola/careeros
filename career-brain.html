@@ -170,22 +170,24 @@ function cvSet(k,v){var j=J(openId);if(k==="skills"){j.edit.cv.skills=String(v).
 function cvBullet(bi,xi,v){var j=J(openId),b=j.edit.cv.blocks&&j.edit.cv.blocks[bi];if(b&&b.bullets&&b.bullets[xi])b.bullets[xi].text=v}
 function editCv(j,k){var c=j.edit.cv||{},src=(k&&k.analysis&&k.analysis.sources)||[];
  function label(id){var s=src.filter(function(x){return x.blockId===id})[0];return s?s:null}
+ function rg(field,id){return ' <button class="btn s gh" title="Regenerate this field" onclick="regen(\''+field+'\''+(id?',\''+esc(id)+'\'':'')+')">⟳</button>'}
  var head='<div style="margin-bottom:10px"><b>'+esc(c.name||NM())+'</b>'+(c.contact?'<div class="note" style="margin:0">'+esc(c.contact)+'</div>':"")+'</div>';
- var f='<label class="l">Headline</label><input value="'+esc(c.headline||"")+'" oninput="cvSet(\'headline\',this.value)">'
-  +'<label class="l">Summary</label><textarea rows="3" oninput="cvSet(\'summary\',this.value)">'+esc(c.summary||"")+'</textarea>'
-  +'<label class="l">Skills (comma separated)</label><input value="'+esc((c.skills||[]).join(", "))+'" oninput="cvSet(\'skills\',this.value)">';
+ var f='<div style="display:flex;justify-content:space-between;align-items:center"><label class="l" style="margin:0">Headline</label>'+rg('headline')+'</div><input value="'+esc(c.headline||"")+'" oninput="cvSet(\'headline\',this.value)">'
+  +'<div style="display:flex;justify-content:space-between;align-items:center"><label class="l" style="margin:0">Summary</label>'+rg('summary')+'</div><textarea rows="3" oninput="cvSet(\'summary\',this.value)">'+esc(c.summary||"")+'</textarea>'
+  +'<div style="display:flex;justify-content:space-between;align-items:center"><label class="l" style="margin:0">Skills (comma separated)</label>'+rg('skills')+'</div><input value="'+esc((c.skills||[]).join(", "))+'" oninput="cvSet(\'skills\',this.value)">';
  var exp='<h4 style="margin-top:14px">Experience</h4>'+(c.blocks||[]).map(function(b,bi){
   var l=label(b.blockId),title=l?esc(l.title+(l.employer?" · "+l.employer:"")):esc(b.blockId);
   var per=l&&l.period?'<div class="note" style="margin:0 0 4px">'+esc(l.period)+'</div>':"";
   var bl=(b.bullets||[]).map(function(x,xi){return '<div style="display:flex;gap:8px;align-items:flex-start;margin:4px 0"><span>•</span><textarea rows="2" style="margin:0;min-height:0" oninput="cvBullet('+bi+','+xi+',this.value)">'+esc(x.text)+'</textarea></div>'}).join("");
-  return '<h4>'+title+'</h4>'+per+bl;
+  return '<div style="display:flex;justify-content:space-between;align-items:center"><h4 style="margin:0">'+title+'</h4>'+rg('block',b.blockId)+'</div>'+per+bl;
  }).join("");
  return head+f+exp}
 function saveDraft(){var j=J(openId);if(!cfg()){toast("Set your app URL first");return}
  var k=curKit(j);api("/api/jobs/"+j.id+"/draft",{m:"POST",b:{kitId:k?k.id:undefined,cv:j.edit.cv,coverLetter:j.edit.coverLetter,portfolioAngle:j.edit.portfolioAngle,dm:j.edit.dm,followUp5:j.edit.followUp5,followUp12:j.edit.followUp12}}).then(function(r){if(r&&r.kits)j.kits=r.kits;if(r&&r.latestKit)j.kitV=r.latestKit.id;save();dr();toast("Saved draft v"+(r&&r.latestKit?r.latestKit.version:""))}).catch(function(e){toast(e.message||"Save failed")})}
-function regen(section){var j=J(openId),k=curKit(j);if(!k){toast("Tailor a kit first");return}
+function regen(section,blockId){var j=J(openId),k=curKit(j);if(!k){toast("Tailor a kit first");return}
  var map={letter:"coverLetter",portfolio:"portfolioAngle",dm:"dm",followUp5:"followUp5",followUp12:"followUp12"};
- api("/api/jobs/"+j.id+"/regenerate",{m:"POST",b:{kitId:k.id,section:section}}).then(function(r){if(section==="cv"&&r.cv){j.edit.cv=r.cv;dr();toast("Regenerated the CV. Review, then save.")}else if(r.text!==undefined){j.edit[map[section]]=r.text;dr();toast("Regenerated. Review, then save.")}}).catch(function(e){toast(e.message||"Regenerate failed")})}
+ var body={kitId:k.id,section:section};if(blockId)body.blockId=blockId;
+ api("/api/jobs/"+j.id+"/regenerate",{m:"POST",b:body}).then(function(r){if(r.cv){j.edit.cv=r.cv;dr();toast("Regenerated. Review, then save.")}else if(r.text!==undefined){j.edit[map[section]]=r.text;dr();toast("Regenerated. Review, then save.")}}).catch(function(e){toast(e.message||"Regenerate failed")})}
 function previewPdf(type){var j=J(openId);if(!cfg()){toast("Set your app URL first");return}
  var w=window.open("","_blank");
  fetch(ep()+"/api/jobs/"+j.id+"/preview",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.br.token},body:JSON.stringify({type:type,cv:j.edit.cv,coverLetter:j.edit.coverLetter})}).then(function(r){if(!r.ok){return r.json().catch(function(){return{}}).then(function(d){throw new Error(d.error||"Preview failed")})}return r.blob()}).then(function(blob){if(w)w.location=URL.createObjectURL(blob)}).catch(function(e){if(w)w.close();toast(e.message||"Preview failed")})}

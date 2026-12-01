@@ -667,9 +667,10 @@ export async function regenerateKitSection(
   jobId: number,
   kitId: number,
   section: KitSection,
+  blockId?: string,
 ): Promise<ActionResult<{ section: KitSection; cv?: KitCv; text?: string }>> {
   try {
-    const result = await regenerateKitSectionImpl(jobId, kitId, section);
+    const result = await regenerateKitSectionImpl(jobId, kitId, section, blockId);
     return { ok: true, data: result };
   } catch (error) {
     if (error instanceof KitError) return { ok: false, error: error.message };

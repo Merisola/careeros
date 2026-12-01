@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildChanges } from "./tailor";
+import {
+  buildChanges,
+  deterministicRegenerateCvField,
+  preserveHeadline,
+  profilePosture,
+  summaryUnsupported,
+} from "./tailor";
 import type { ExperienceBlock, KitCv, ProfileUI, SkillProfile } from "./types";
 
 const skillProfile: SkillProfile = { skills: [], adjacent: [], growth: [] };
@@ -135,5 +141,112 @@ describe("buildChanges", () => {
       keywords: ["scrum"],
     });
     expect(changes).toHaveLength(0);
+  });
+});
+
+describe("profilePosture", () => {
+  it("covers when the profile already has every JD term", () => {
+    const posture = profilePosture(
+      { jdText: "", keywords: ["scrum"], missing: [] },
+      profile(),
+    );
+    expect(posture.hasGaps).toBe(false);
+    expect(posture.matched).toContain("scrum");
+  });
+
+  it("falls short when the JD names a skill the profile cannot claim", () => {
+    const posture = profilePosture(
+      { jdText: "", keywords: [], missing: ["kubernetes"] },
+      profile(),
+    );
+    expect(posture.hasGaps).toBe(true);
+    expect(posture.gaps).toContain("kubernetes");
+  });
+});
+
+describe("preserveHeadline", () => {
+  it("keeps an AI headline that still contains the profile headline", () => {
+    const result = preserveHeadline(
+      "Technical Project Manager • delivery",
+      { title: "Senior Project Manager" },
+      profile(),
+    );
+    expect(result).toBe("Technical Project Manager • delivery");
+  });
+
+  it("restores the profile headline when the AI drops it", () => {
+    const result = preserveHeadline(
+      "Senior Delivery Lead",
+      { title: "Senior Project Manager" },
+      profile(),
+    );
+    expect(result).toBe("Senior Project Manager • Technical Project Manager");
+    expect(result).toContain("Technical Project Manager");
+  });
+
+  it("fills an empty headline with the additive form", () => {
+    const result = preserveHeadline("", { title: "Delivery Manager" }, profile());
+    expect(result).toBe("Delivery Manager • Technical Project Manager");
+  });
+});
+
+describe("summaryUnsupported", () => {
+  it("flags invented numbers", () => {
+    expect(summaryUnsupported("I delivered 50% faster.", { missing: [] }, profile())).toBe(true);
+  });
+
+  it("flags a missing qualification claim", () => {
+    expect(
+      summaryUnsupported("I led the Kubernetes migration.", { missing: ["kubernetes"] }, profile()),
+    ).toBe(true);
+  });
+
+  it("accepts a summary grounded in the profile", () => {
+    expect(summaryUnsupported("I deliver software across time zones.", { missing: [] }, profile())).toBe(false);
+  });
+});
+
+describe("deterministicRegenerateCvField", () => {
+  const job = { title: "Scrum Master", keywords: ["scrum"] };
+
+  it("regenerates only the headline", () => {
+    const cv: KitCv = { headline: "Something else", summary: "keep me", blocks: [] };
+    const result = deterministicRegenerateCvField(job, profile(), cv, "headline", undefined, []);
+    expect(result.headline).toBe("Scrum Master • Technical Project Manager");
+    expect(result.summary).toBe("keep me");
+  });
+
+  it("regenerates only the summary", () => {
+    const cv: KitCv = { headline: "keep", summary: "old", blocks: [] };
+    const result = deterministicRegenerateCvField(job, profile(), cv, "summary", undefined, []);
+    expect(result.summary).toBe("I deliver software across time zones.");
+    expect(result.headline).toBe("keep");
+  });
+
+  it("regenerates a single block without touching the others", () => {
+    const other: ExperienceBlock = {
+      ...block,
+      id: "exp-other",
+      employer: "OtherCo",
+      bullets: ["Keep this bullet exactly."],
+    };
+    const cv: KitCv = {
+      blocks: [
+        { blockId: "exp-aspio", bullets: [{ src: 0, text: "old" }] },
+        { blockId: "exp-other", bullets: [{ src: 0, text: "Keep this bullet exactly." }] },
+      ],
+    };
+    const result = deterministicRegenerateCvField(
+      job,
+      profile(),
+      cv,
+      "block",
+      "exp-aspio",
+      [block, other],
+    );
+    const target = result.blocks.find((b) => b.blockId === "exp-aspio")!;
+    const untouched = result.blocks.find((b) => b.blockId === "exp-other")!;
+    expect(target.bullets[0].text).toBe("Ran sprints with Scrum.");
+    expect(untouched.bullets[0].text).toBe("Keep this bullet exactly.");
   });
 });

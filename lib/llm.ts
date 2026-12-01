@@ -12,6 +12,8 @@ export type LlmProvider = {
   apiKey: string;
   base: string;
   model: string;
+  /** Per-provider max output tokens. Models differ widely (Cloudflare's 8B caps at 8k). */
+  maxTokens: number;
 };
 
 export type ChatJsonResult = {
@@ -38,9 +40,17 @@ type ProviderDef = {
   baseEnv: string;
   defaultBase: string;
   defaultModel: string;
+  /** Optional env var holding an account/tenant id interpolated into the base URL as `{ACCOUNT_ID}`. */
+  accountIdEnv?: string;
+  /** Per-provider max output tokens (defaults to DEFAULT_MAX_TOKENS). */
+  maxTokens?: number;
 };
 
-// Priority order: Groq (fast) → Gemini (quality) → OpenRouter (variety).
+const DEFAULT_MAX_TOKENS = 16_384;
+
+// Priority order: Groq (fast, works) → Cerebras → Mistral → Cloudflare → Cohere
+// → Gemini → legacy OpenAI. First success wins; a slow or rate-limited provider
+// rolls to the next.
 const PROVIDER_DEFS: ProviderDef[] = [
   {
     name: "groq",
@@ -49,6 +59,43 @@ const PROVIDER_DEFS: ProviderDef[] = [
     baseEnv: "GROQ_BASE_URL",
     defaultBase: "https://api.groq.com/openai/v1",
     defaultModel: "openai/gpt-oss-20b",
+    // Reasoning model: leave headroom for chain-of-thought + the JSON body.
+    maxTokens: 32_768,
+  },
+  {
+    name: "cerebras",
+    keyEnv: "CEREBRAS_API_KEY",
+    modelEnv: "CEREBRAS_MODEL",
+    baseEnv: "CEREBRAS_BASE_URL",
+    defaultBase: "https://api.cerebras.ai/v1",
+    defaultModel: "qwen-3.8-27b",
+  },
+  {
+    name: "mistral",
+    keyEnv: "MISTRAL_API_KEY",
+    modelEnv: "MISTRAL_MODEL",
+    baseEnv: "MISTRAL_BASE_URL",
+    defaultBase: "https://api.mistral.ai/v1",
+    defaultModel: "mistral-small-latest",
+  },
+  {
+    name: "cloudflare",
+    keyEnv: "CLOUDFLARE_API_TOKEN",
+    modelEnv: "CLOUDFLARE_MODEL",
+    baseEnv: "CLOUDFLARE_BASE_URL",
+    defaultBase: "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
+    defaultModel: "@cf/meta/llama-3.1-8b-instruct",
+    accountIdEnv: "CLOUDFLARE_ACCOUNT_ID",
+    // Llama 3.1 8B caps output at 8k tokens.
+    maxTokens: 8_192,
+  },
+  {
+    name: "cohere",
+    keyEnv: "COHERE_API_KEY",
+    modelEnv: "COHERE_MODEL",
+    baseEnv: "COHERE_BASE_URL",
+    defaultBase: "https://api.cohere.ai/compatibility/v1",
+    defaultModel: "command-a-03-2025",
   },
   {
     name: "gemini",
@@ -56,15 +103,7 @@ const PROVIDER_DEFS: ProviderDef[] = [
     modelEnv: "GEMINI_MODEL",
     baseEnv: "GEMINI_BASE_URL",
     defaultBase: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    defaultModel: "gemini-3.8-flash",
-  },
-  {
-    name: "openrouter",
-    keyEnv: "OPENROUTER_API_KEY",
-    modelEnv: "OPENROUTER_MODEL",
-    baseEnv: "OPENROUTER_BASE_URL",
-    defaultBase: "https://openrouter.ai/api/v1",
-    defaultModel: "google/gemma-4-26b-a4b-it:free",
+    defaultModel: "models/gemini-flash-lite-latest",
   },
 ];
 
@@ -80,11 +119,23 @@ export function llmConfigs(): LlmProvider[] {
   for (const def of PROVIDER_DEFS) {
     const apiKey = process.env[def.keyEnv];
     if (!apiKey) continue;
+
+    let base = (process.env[def.baseEnv] || def.defaultBase).replace(/\/+$/, "");
+    if (def.accountIdEnv) {
+      const accountId = process.env[def.accountIdEnv];
+      if (accountId) {
+        base = base.replace(/\{ACCOUNT_ID\}/g, accountId);
+      } else if (base.includes("{ACCOUNT_ID}")) {
+        continue; // can't build the provider URL without the account id
+      }
+    }
+
     providers.push({
       name: def.name,
       apiKey,
-      base: (process.env[def.baseEnv] || def.defaultBase).replace(/\/+$/, ""),
+      base,
       model: process.env[def.modelEnv] || def.defaultModel,
+      maxTokens: def.maxTokens ?? DEFAULT_MAX_TOKENS,
     });
   }
 
@@ -96,6 +147,7 @@ export function llmConfigs(): LlmProvider[] {
       apiKey: legacyKey,
       base: (process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""),
       model: process.env.LLM_MODEL || "gpt-4o-mini",
+      maxTokens: DEFAULT_MAX_TOKENS,
     });
   }
 
@@ -209,7 +261,7 @@ async function callProvider(
         temperature: 0.2,
         // Reasoning models (e.g. Groq gpt-oss) spend their output budget on a
         // chain-of-thought; a generous cap stops them from truncating the JSON.
-        max_tokens: 16_384,
+        max_tokens: provider.maxTokens,
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },

@@ -8,7 +8,18 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: { id: string } };
 
-const SECTIONS: KitSection[] = ["cv", "letter", "portfolio", "dm", "followUp5", "followUp12"];
+const SECTIONS: KitSection[] = [
+  "cv",
+  "headline",
+  "summary",
+  "skills",
+  "block",
+  "letter",
+  "portfolio",
+  "dm",
+  "followUp5",
+  "followUp12",
+];
 
 function parseId(value: string): number | null {
   const id = Number(value);
@@ -32,12 +43,13 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const kitId = typeof body.kitId === "number" ? body.kitId : NaN;
   const section = body.section as KitSection;
+  const blockId = typeof body.blockId === "string" ? body.blockId : undefined;
   if (!Number.isInteger(kitId) || !SECTIONS.includes(section)) {
     return NextResponse.json({ error: "kitId and a valid section are required" }, { status: 400 });
   }
 
   try {
-    const result = await regenerateKitSection(id, kitId, section);
+    const result = await regenerateKitSection(id, kitId, section, blockId);
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof KitError) {

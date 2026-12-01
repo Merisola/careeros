@@ -52,6 +52,29 @@ function fitCopy(job: JobUI) {
   };
 }
 
+function RegenerateButton({
+  label,
+  spinning,
+  onClick,
+}: {
+  label?: string;
+  spinning: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={spinning}
+      title={`Regenerate ${label ?? "this field"}`}
+      className="px-2 py-0.5 rounded-md bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/30 text-[11px] text-indigo-300 flex items-center gap-1 transition-colors disabled:opacity-60"
+    >
+      <i className={spinning ? "ph ph-circle-notch animate-spin" : "ph-bold ph-sparkle"} />
+      {label ?? "Regenerate"}
+    </button>
+  );
+}
+
 export default function KitStudio({
   job,
   profile,
@@ -81,7 +104,7 @@ export default function KitStudio({
   const [editableCv, setEditableCv] = useState<KitCv>(
     () => job?.latestKit?.cv ?? job?.draftCv ?? { blocks: [] },
   );
-  const [regenerating, setRegenerating] = useState<KitSection | null>(null);
+  const [regenerating, setRegenerating] = useState<string | null>(null);
 
   // Sync editable copy fields whenever the selected kit version changes.
   useEffect(() => {
@@ -237,13 +260,14 @@ export default function KitStudio({
     }));
   }
 
-  async function regenerateSection(section: KitSection) {
+  async function regenerateSection(section: KitSection, blockId?: string) {
     if (!selectedKit) {
       showToast("Tailor a kit first.", "amber");
       return;
     }
-    setRegenerating(section);
-    const res = await regenerateKitSection(job!.id, selectedKit.id, section);
+    const key = section === "block" ? `block:${blockId}` : section;
+    setRegenerating(key);
+    const res = await regenerateKitSection(job!.id, selectedKit.id, section, blockId);
     setRegenerating(null);
 
     if (!res.ok) {
@@ -251,9 +275,9 @@ export default function KitStudio({
       return;
     }
 
-    if (section === "cv" && res.data.cv) {
+    if (res.data.cv) {
       setEditableCv(res.data.cv);
-      showToast("Regenerated the CV draft. Review it, then save.");
+      showToast("Regenerated. Review it, then save.");
     } else if (res.data.text !== undefined) {
       if (section === "letter") setCoverLetter(res.data.text);
       else if (section === "portfolio") setPortfolioAngle(res.data.text);
@@ -771,12 +795,18 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                 <h2 className="text-2xl font-bold tracking-tight text-zinc-950 uppercase">
                   {profile.name} — {job.role}
                 </h2>
-                <input
-                  value={editableCv.headline ?? ""}
-                  onChange={(event) => updateCvHeadline(event.target.value)}
-                  placeholder="Headline (e.g., Senior Technical Project Manager • delivery)"
-                  className="mt-1 w-full text-sm font-medium text-indigo-700 bg-transparent border-b border-dashed border-indigo-300 focus:border-indigo-600 outline-none"
-                />
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    value={editableCv.headline ?? ""}
+                    onChange={(event) => updateCvHeadline(event.target.value)}
+                    placeholder="Headline (e.g., Senior Technical Project Manager • delivery)"
+                    className="w-full text-sm font-medium text-indigo-700 bg-transparent border-b border-dashed border-indigo-300 focus:border-indigo-600 outline-none"
+                  />
+                  <RegenerateButton
+                    spinning={regenerating === "headline"}
+                    onClick={() => regenerateSection("headline")}
+                  />
+                </div>
               </div>
               <div className="text-xs text-zinc-600 sm:text-right font-mono space-y-0.5">
                 {profile.contact && <div>{profile.contact}</div>}
@@ -785,9 +815,15 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
             </div>
 
             <div className="mt-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1">
-                Executive Summary
-              </h3>
+              <div className="flex items-center justify-between mb-1">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                  Executive Summary
+                </h3>
+                <RegenerateButton
+                  spinning={regenerating === "summary"}
+                  onClick={() => regenerateSection("summary")}
+                />
+              </div>
               <textarea
                 value={editableCv.summary ?? ""}
                 onChange={(event) => updateCvSummary(event.target.value)}
@@ -798,9 +834,15 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
             </div>
 
             <div className="mt-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
-                Core Competencies & Technical Stack
-              </h3>
+              <div className="flex items-center justify-between mb-1.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                  Core Competencies & Technical Stack
+                </h3>
+                <RegenerateButton
+                  spinning={regenerating === "skills"}
+                  onClick={() => regenerateSection("skills")}
+                />
+              </div>
               <input
                 value={editableSkillsText}
                 onChange={(event) => updateCvSkills(event.target.value)}
@@ -817,13 +859,19 @@ Guardrails: zero hallucinations, action + context + metric, ATS single-column la
                 <div className="space-y-4">
                   {editableBlocks.map(({ cvBlock, block }) => (
                     <div key={cvBlock.blockId}>
-                      <div className="flex flex-col sm:flex-row sm:items-baseline justify-between">
+                      <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
                         <div className="text-xs sm:text-sm font-bold text-zinc-900">
                           {block.title} —{" "}
                           <span className="text-indigo-700">{block.employer}</span>
                         </div>
-                        <div className="text-[11px] font-mono text-zinc-500">
-                          {block.period || [block.startDate, block.endDate ?? "Present"].filter(Boolean).join(" – ")}
+                        <div className="flex items-center gap-2">
+                          <div className="text-[11px] font-mono text-zinc-500">
+                            {block.period || [block.startDate, block.endDate ?? "Present"].filter(Boolean).join(" – ")}
+                          </div>
+                          <RegenerateButton
+                            spinning={regenerating === `block:${cvBlock.blockId}`}
+                            onClick={() => regenerateSection("block", cvBlock.blockId)}
+                          />
                         </div>
                       </div>
                       {block.summary && (

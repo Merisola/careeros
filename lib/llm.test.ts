@@ -11,12 +11,22 @@ function clearLlmEnv() {
     "GROQ_API_KEY",
     "GROQ_MODEL",
     "GROQ_BASE_URL",
+    "CEREBRAS_API_KEY",
+    "CEREBRAS_MODEL",
+    "CEREBRAS_BASE_URL",
+    "MISTRAL_API_KEY",
+    "MISTRAL_MODEL",
+    "MISTRAL_BASE_URL",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_MODEL",
+    "CLOUDFLARE_BASE_URL",
+    "COHERE_API_KEY",
+    "COHERE_MODEL",
+    "COHERE_BASE_URL",
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
     "GEMINI_BASE_URL",
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_MODEL",
-    "OPENROUTER_BASE_URL",
     "LLM_API_KEY",
     "OPENAI_API_KEY",
     "LLM_BASE_URL",
@@ -31,15 +41,30 @@ describe("llmConfigs", () => {
   it("returns providers in priority order using defaults", () => {
     clearLlmEnv();
     vi.stubEnv("GROQ_API_KEY", "groq-key");
+    vi.stubEnv("CEREBRAS_API_KEY", "cerebras-key");
+    vi.stubEnv("MISTRAL_API_KEY", "mistral-key");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "cf-token");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct-123");
+    vi.stubEnv("COHERE_API_KEY", "cohere-key");
     vi.stubEnv("GEMINI_API_KEY", "gemini-key");
-    vi.stubEnv("OPENROUTER_API_KEY", "openrouter-key");
 
     const providers = llmConfigs();
-    expect(providers.map((p) => p.name)).toEqual(["groq", "gemini", "openrouter"]);
+    expect(providers.map((p) => p.name)).toEqual([
+      "groq",
+      "cerebras",
+      "mistral",
+      "cloudflare",
+      "cohere",
+      "gemini",
+    ]);
     expect(providers[0].model).toBe("openai/gpt-oss-20b");
     expect(providers[0].base).toBe("https://api.groq.com/openai/v1");
-    expect(providers[1].base).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
-    expect(providers[2].base).toBe("https://openrouter.ai/api/v1");
+    expect(providers[0].maxTokens).toBe(32_768);
+    expect(providers[1].base).toBe("https://api.cerebras.ai/v1");
+    expect(providers[3].base).toBe("https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1");
+    expect(providers[3].maxTokens).toBe(8_192);
+    expect(providers[4].base).toBe("https://api.cohere.ai/compatibility/v1");
+    expect(providers[5].base).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
   });
 
   it("skips providers without a key and honors model/base overrides", () => {
@@ -51,6 +76,15 @@ describe("llmConfigs", () => {
     expect(providers).toHaveLength(1);
     expect(providers[0].name).toBe("gemini");
     expect(providers[0].model).toBe("gemini-2.5-flash-lite");
+  });
+
+  it("skips Cloudflare when the account id is missing", () => {
+    clearLlmEnv();
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "cf-token");
+    expect(llmConfigs()).toEqual([]);
+
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct-123");
+    expect(llmConfigs().map((p) => p.name)).toEqual(["cloudflare"]);
   });
 
   it("keeps the legacy OpenAI key as a final fallback", () => {

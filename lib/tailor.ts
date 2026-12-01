@@ -44,6 +44,39 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+/** How the Master Profile stands against this JD: does it cover it, or fall short? */
+type ProfilePosture = {
+  /** True when the JD asks for at least one skill the profile cannot already claim. */
+  hasGaps: boolean;
+  matched: string[];
+  adjacent: string[];
+  gaps: string[];
+};
+
+/**
+ * The "stick to mine" vs "keep up" signal. When the profile covers every JD
+ * requirement (no gaps) the engine stays close to the candidate's own wording,
+ * especially the summary. When the JD asks for more than the profile has, it
+ * leads with matched/adjacent evidence and surfaces the gaps as learnable
+ * quick wins — without ever inventing a claim.
+ */
+export function profilePosture(
+  job: { jdText: string; keywords: string[]; missing: string[] },
+  profile: ProfileUI,
+  skillMatches: SkillMatch[] = [],
+): ProfilePosture {
+  const matches = skillMatches.length
+    ? skillMatches
+    : classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, [
+        ...job.keywords,
+        ...job.missing,
+      ]);
+  const matched = matches.filter((match) => match.kind === "matched").map((match) => match.skill);
+  const adjacent = matches.filter((match) => match.kind === "adjacent").map((match) => match.skill);
+  const gaps = matches.filter((match) => match.kind === "gap").map((match) => match.skill);
+  return { hasGaps: gaps.length > 0, matched, adjacent, gaps };
+}
+
 function profileTerms(job: { title: string; keywords: string[] }): string[] {
   return unique([
     ...job.keywords,
@@ -115,7 +148,7 @@ function chooseBullets(block: ExperienceBlock, terms: string[]): { text: string;
     .map(({ text, src }) => ({ text, src }));
 }
 
-function buildSkills(job: Job, profile: ProfileUI, blocks: ExperienceBlock[]): string[] {
+function buildSkills(job: { keywords: string[] }, profile: ProfileUI, blocks: ExperienceBlock[]): string[] {
   const profileSkills = new Set(
     [...profile.skills, ...blocks.flatMap((block) => block.skills)].map((skill) => skill.toLowerCase()),
   );
@@ -392,7 +425,13 @@ function draftKit(job: Job, profile: ProfileUI, skillMatches?: SkillMatch[]) {
     );
   }
   if (job.missing.length) {
-    warnings.push(`The CV does not claim these missing qualifications: ${job.missing.join(", ")}.`);
+    const learnable = (skillMatches ?? [])
+      .filter((match) => match.kind === "gap" && match.learnable)
+      .map((match) => match.skill);
+    warnings.push(
+      `The CV does not claim these missing qualifications: ${job.missing.join(", ")}.` +
+        (learnable.length ? ` Quick wins to close the gap: ${learnable.join(", ")}.` : ""),
+    );
   }
 
   const analysis = buildAnalysis({
@@ -458,6 +497,42 @@ function profileForPrompt(profile: ProfileUI) {
   };
 }
 
+/** True when an AI summary invents a number, date, or a missing qualification. */
+export function summaryUnsupported(summary: string, job: { missing: string[] }, profile: ProfileUI): boolean {
+  const allowed = `${profile.summary} ${profile.baseCv} ${profile.experienceBlocks
+    .flatMap((block) => [block.summary, ...block.bullets])
+    .join(" ")}`.toLowerCase();
+  const numbers = summary.match(/\d[\d,.]*%?/g) ?? [];
+  const dates =
+    summary.match(
+      /\b(?:19|20)\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/gi,
+    ) ?? [];
+  return (
+    numbers.some((value) => !allowed.includes(value.toLowerCase())) ||
+    dates.some((value) => !allowed.includes(value.toLowerCase())) ||
+    job.missing.some(
+      (skill) =>
+        summary.toLowerCase().includes(skill.toLowerCase()) &&
+        !allowed.includes(skill.toLowerCase()),
+    )
+  );
+}
+
+/**
+ * The headline must never lose the candidate's own headline. An AI result is
+ * kept only when it still contains the profile headline; otherwise we fall back
+ * to the additive form that prepends the job title without removing anything.
+ */
+export function preserveHeadline(candidate: string, job: { title: string }, profile: ProfileUI): string {
+  const profileHeadline = profile.headline.trim();
+  const trimmed = candidate.trim();
+  if (!trimmed) return [job.title, profileHeadline].filter(Boolean).join(" • ");
+  if (profileHeadline && !trimmed.toLowerCase().includes(profileHeadline.toLowerCase())) {
+    return [job.title, profileHeadline].filter(Boolean).join(" • ");
+  }
+  return trimmed;
+}
+
 function sanitizeAiResult(
   raw: unknown,
   job: Job,
@@ -502,20 +577,11 @@ function sanitizeAiResult(
     .filter((skill) => !missingLower.has(skill.toLowerCase()) || supportedSkills.has(skill.toLowerCase()))
     .slice(0, MAX_SKILLS);
 
-  const forbidden = job.missing;
   const summary = (parsed.summary ?? "").trim();
-  const summaryAllowed = `${profile.summary} ${profile.baseCv} ${profile.experienceBlocks
-    .flatMap((block) => [block.summary, ...block.bullets])
-    .join(" ")}`.toLowerCase();
-  const summaryNumbers = summary.match(/\d[\d,.]*%?/g) ?? [];
-  const summaryDates = summary.match(/\b(?:19|20)\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/gi) ?? [];
-  const summaryUnsupported =
-    summaryNumbers.some((value) => !summaryAllowed.includes(value.toLowerCase())) ||
-    summaryDates.some((value) => !summaryAllowed.includes(value.toLowerCase())) ||
-    forbidden.some((skill) => summary.toLowerCase().includes(skill.toLowerCase()) && !summaryAllowed.includes(skill.toLowerCase()));
+  const summaryInvalid = summary ? summaryUnsupported(summary, job, profile) : false;
 
   const warnings = [...(parsed.warnings ?? [])];
-  if (summary && summaryUnsupported) {
+  if (summary && summaryInvalid) {
     warnings.push("AI summary contained unsupported numbers, dates, or missing qualifications; used the profile summary instead.");
   }
 
@@ -524,8 +590,8 @@ function sanitizeAiResult(
     contact: profile.contact,
     site: profile.site,
     education: profile.education,
-    headline: (parsed.headline ?? "").trim() || [job.title, profile.headline].filter(Boolean).join(" • "),
-    summary: summary && !summaryUnsupported ? summary : profile.summary,
+    headline: preserveHeadline(parsed.headline ?? "", job, profile),
+    summary: summary && !summaryInvalid ? summary : profile.summary,
     skills: skills.length ? skills : profile.skills.slice(0, MAX_SKILLS),
     sectionOrder: profile.cvFormat
       .split("\n")
@@ -593,6 +659,8 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
     "- Never claim a missing qualification.",
     "- skillGuidance lists adjacent skills that are transferable and gaps that must not be claimed. You may mention an adjacent skill only as supporting context; never rewrite it as direct experience.",
     "- Weave the exact matched skills into the summary and into as many bullet rewrites as naturally fit, so the CV reads as an obvious match for the JD. Lead the summary with the top 2-3 matched skills.",
+    "- summaryPolicy tells you the candidate's posture. When it is 'covers' (no gaps), preserve the candidate's own summary and only lightly rephrase or add a short matched-skill clause — never remove or weaken their claims. When it is 'falls-short', lead with matched skills and frame adjacent skills as transferable, never claiming the gaps.",
+    "- The headline must always contain the candidate's existing headline verbatim; you may add the job title or a matched skill around it but never remove or reword it.",
     "- Keep 3-4 bullets per role and at most 4 roles.",
     "- Write a concise tailored summary and a complete kit: coverLetter, portfolioAngle, dm, followUp5, followUp12.",
     "- Do not use placeholders like [metric] or [add number].",
@@ -611,6 +679,7 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
         missingQualifications: job.missing,
       },
       profile: profileForPrompt(profile),
+      summaryPolicy: profilePosture(job, profile, skillMatches).hasGaps ? "falls-short" : "covers",
       skillGuidance: {
         exact: skillMatches.filter((match) => match.kind === "matched").map((match) => match.skill),
         adjacent: skillMatches
@@ -968,15 +1037,195 @@ export async function saveKitDraft(
   return updated;
 }
 
+// ---------------------------------------------------------------------------
+// Per-field regeneration (granular CV fields)
+// ---------------------------------------------------------------------------
+
+const AiHeadline = z.object({ headline: z.string().min(1) });
+const AiSummary = z.object({ summary: z.string().min(1) });
+const AiBlockRegen = z.object({ bullets: z.array(AiBullet).min(1) });
+
+const GRANULAR_CV_SECTIONS = ["headline", "summary", "skills", "block"] as const;
+type GranularCvSection = (typeof GRANULAR_CV_SECTIONS)[number];
+
+/** Deterministic per-field regeneration — free, no LLM call. */
+export function deterministicRegenerateCvField(
+  job: { title: string; keywords: string[] },
+  profile: ProfileUI,
+  cv: KitCv,
+  section: GranularCvSection,
+  blockId: string | undefined,
+  blocks: ExperienceBlock[],
+): KitCv {
+  switch (section) {
+    case "headline":
+      return { ...cv, headline: [job.title, profile.headline].filter(Boolean).join(" • ") };
+    case "summary":
+      return { ...cv, summary: profile.summary };
+    case "skills": {
+      const selected = cv.blocks.flatMap((cvBlock) => {
+        const block = blocks.find((item) => item.id === cvBlock.blockId);
+        return block ? [block] : [];
+      });
+      return { ...cv, skills: buildSkills(job, profile, selected) };
+    }
+    case "block": {
+      const block = blocks.find((item) => item.id === blockId);
+      if (!block) throw new KitError("Unknown experience block.");
+      const terms = profileTerms(job);
+      return {
+        ...cv,
+        blocks: cv.blocks.map((cvBlock) =>
+          cvBlock.blockId === blockId ? { blockId, bullets: chooseBullets(block, terms) } : cvBlock,
+        ),
+      };
+    }
+  }
+}
+
 /**
- * Regenerate a single kit section without saving. Returns fresh deterministic
- * content (the CV, or one text asset) that the studio shows for review before
- * the user saves it as a new draft version.
+ * Focused AI regeneration for a single CV field. Returns null when AI is not
+ * configured or fails, so the caller falls back to the deterministic version.
+ * The prompt and payload cover only one field — far cheaper than a full kit.
+ */
+async function aiRegenerateCvField(
+  job: Job,
+  profile: ProfileUI,
+  cv: KitCv,
+  section: "headline" | "summary" | "block",
+  blockId: string | undefined,
+  blocks: ExperienceBlock[],
+  skillMatches: SkillMatch[],
+): Promise<KitCv | null> {
+  if (!llmConfig()) return null;
+  const posture = profilePosture(job, profile, skillMatches);
+
+  const system = [
+    "You are CareerOS, a strict CV tailoring engine.",
+    "Return one JSON object and nothing else.",
+    "Rules:",
+    "- Only use facts from the supplied profile and job. Never invent numbers, dates, employers, titles, technologies, or responsibilities.",
+    "- Never claim a missing qualification.",
+    "- Keep the candidate's own wording where it already fits; rephrase only to improve relevance.",
+  ].join("\n");
+
+  const user = (() => {
+    switch (section) {
+      case "headline":
+        return JSON.stringify(
+          {
+            field: "headline",
+            job: { title: job.title, company: job.company },
+            existingHeadline: profile.headline,
+            matchedSkills: posture.matched.slice(0, 5),
+            instruction:
+              "Write a headline that ALWAYS contains the existing headline verbatim. You may add the job title or a top matched skill around it, but never remove or reword the existing headline.",
+          },
+          null,
+          2,
+        );
+      case "summary":
+        return JSON.stringify(
+          {
+            field: "summary",
+            job: { title: job.title, company: job.company, jdText: job.jdText.slice(0, 6_000) },
+            existingSummary: profile.summary,
+            matchedSkills: posture.matched,
+            adjacentSkills: posture.adjacent,
+            summaryPolicy: posture.hasGaps ? "falls-short" : "covers",
+            instruction: posture.hasGaps
+              ? "Lead the summary with the matched and adjacent skills; frame adjacent skills as transferable; never claim the gaps."
+              : "Keep the existing summary nearly intact. Lightly rephrase and optionally add one short clause naming the top matched skills, but never remove or weaken the candidate's own claims.",
+          },
+          null,
+          2,
+        );
+      case "block": {
+        const block = blocks.find((item) => item.id === blockId);
+        if (!block) return null;
+        return JSON.stringify(
+          {
+            field: "block",
+            job: { title: job.title, company: job.company, jdText: job.jdText.slice(0, 6_000) },
+            block: {
+              blockId: block.id,
+              employer: block.employer,
+              title: block.title,
+              summary: block.summary,
+              skills: block.skills,
+              bullets: block.bullets.map((text, src) => ({ src, text })),
+            },
+            skillGuidance: {
+              exact: skillMatches.filter((match) => match.kind === "matched").map((match) => match.skill),
+              adjacent: skillMatches
+                .filter((match) => match.kind === "adjacent")
+                .map((match) => ({ skill: match.skill, related: match.related })),
+            },
+            instruction:
+              "Rewrite this one role's bullets for relevance, keeping 3-4 bullets. Every bullet must include the exact src index of the source bullet it rewrites. Never add numbers, dates, technologies, or responsibilities not in the source bullet.",
+          },
+          null,
+          2,
+        );
+      }
+    }
+  })();
+
+  if (!user) return null;
+
+  try {
+    const response = await chatJson(system, user, {
+      validate: (raw) => {
+        if (section === "headline") AiHeadline.parse(raw);
+        else if (section === "summary") AiSummary.parse(raw);
+        else AiBlockRegen.parse(raw);
+      },
+    });
+
+    if (section === "headline") {
+      const parsed = AiHeadline.parse(response.data);
+      return { ...cv, headline: preserveHeadline(parsed.headline, job, profile) };
+    }
+    if (section === "summary") {
+      const parsed = AiSummary.parse(response.data);
+      const summary = parsed.summary.trim();
+      if (!summary || summaryUnsupported(summary, job, profile)) return null;
+      return { ...cv, summary };
+    }
+
+    const block = blocks.find((item) => item.id === blockId);
+    if (!block) return null;
+    const parsed = AiBlockRegen.parse(response.data);
+    const bullets = parsed.bullets
+      .filter(
+        (bullet) =>
+          Number.isInteger(bullet.src) && bullet.src >= 0 && bullet.src < block.bullets.length,
+      )
+      .slice(0, MAX_BULLETS + 1);
+    if (!bullets.length) return null;
+    return {
+      ...cv,
+      blocks: cv.blocks.map((cvBlock) =>
+        cvBlock.blockId === blockId ? { blockId, bullets } : cvBlock,
+      ),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Regenerate a single kit section without saving. Returns fresh content (the
+ * CV, or one text asset) that the studio shows for review before the user saves
+ * it as a new draft version. Granular CV fields (`headline`, `summary`,
+ * `skills`, `block`) regenerate just that piece; `block` also requires the
+ * `blockId`.
  */
 export async function regenerateKitSection(
   jobId: number,
   kitId: number,
   section: KitSection,
+  blockId?: string,
 ): Promise<{ section: KitSection; cv?: KitCv; text?: string }> {
   const [profileRow, job] = await Promise.all([
     getProfile(),
@@ -992,6 +1241,30 @@ export async function regenerateKitSection(
   if (section === "cv") {
     const generated = draftKit(job, profile);
     return { section, cv: generated.cv };
+  }
+
+  if (GRANULAR_CV_SECTIONS.includes(section as GranularCvSection)) {
+    const field = section as GranularCvSection;
+    if (field === "block" && !blockId) {
+      throw new KitError("A blockId is required to regenerate an experience block.");
+    }
+    const cv = normalizeCv(kit.cv);
+    const extraTerms = [...job.keywords, ...job.missing];
+    const skillMatches = classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, extraTerms);
+
+    let updated: KitCv | null = null;
+    if (field !== "skills") {
+      updated = await aiRegenerateCvField(job, profile, cv, field, blockId, blocks, skillMatches);
+      if (updated) {
+        const errors = verifyCv(updated, blocks, { forbiddenSkills: job.missing });
+        if (errors.length) updated = null;
+      }
+    }
+    updated = updated ?? deterministicRegenerateCvField(job, profile, cv, field, blockId, blocks);
+
+    const errors = verifyCv(updated, blocks, { forbiddenSkills: job.missing });
+    if (errors.length) throw new KitError(factLockMessage(errors));
+    return { section, cv: updated };
   }
 
   const cv = normalizeCv(kit.cv);

@@ -141,8 +141,22 @@ export type MaterializedCv = {
   blocks: MaterializedCvBlock[];
 };
 
-/** A single regenerable kit asset. */
-export type KitSection = "cv" | "letter" | "portfolio" | "dm" | "followUp5" | "followUp12";
+/**
+ * A single regenerable kit asset. The granular CV fields (`headline`,
+ * `summary`, `skills`, `block`) regenerate just that piece of the CV instead of
+ * the whole document, so a small tweak never costs a full-kit AI call.
+ */
+export type KitSection =
+  | "cv"
+  | "headline"
+  | "summary"
+  | "skills"
+  | "block"
+  | "letter"
+  | "portfolio"
+  | "dm"
+  | "followUp5"
+  | "followUp12";
 
 /**
  * A self-contained CV snapshot. The header/education/section order are stored

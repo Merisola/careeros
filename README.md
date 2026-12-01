@@ -52,8 +52,11 @@ Open http://localhost:3000 (Basic auth: `meron` / `APP_PASSWORD`).
 | `APP_PASSWORD` | Web UI password for user `meron` (Basic Auth) |
 | `API_TOKEN` | Bearer token for `/api/mcp` and `/api/jobs/intake` |
 | `GROQ_API_KEY` | Enables Groq for AI kit tailoring (fast, free tier) |
+| `CEREBRAS_API_KEY` | Enables Cerebras for AI kit tailoring (fast inference, trial credits) |
+| `MISTRAL_API_KEY` | Enables Mistral for AI kit tailoring (experiment tier) |
+| `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | Enables Cloudflare Workers AI (10k neurons/day free) |
+| `COHERE_API_KEY` | Enables Cohere for AI kit tailoring (1k calls/month trial) |
 | `GEMINI_API_KEY` | Enables Google Gemini for AI kit tailoring (free tier) |
-| `OPENROUTER_API_KEY` | Enables OpenRouter for AI kit tailoring (multiple `:free` models) |
 
 ## AI tailoring (optional, free)
 
@@ -62,10 +65,11 @@ reorders verified facts and never rewrites words. Adding one or more of the
 keys above enables real AI rewriting of the summary and experience bullets,
 with fact-lock still enforced.
 
-Providers are tried in order **Groq → Gemini → OpenRouter** (then a legacy
-`LLM_API_KEY`/`OPENAI_API_KEY` if set) and the first success wins. Each attempt
-times out after 15s and the whole request is capped at a 35s shared budget, so
-a slow or rate-limited provider rolls to the next instead of hanging the UI.
+Providers are tried in order **Groq → Cerebras → Mistral → Cloudflare → Cohere
+→ Gemini** (then a legacy `LLM_API_KEY`/`OPENAI_API_KEY` if set) and the first
+success wins. Each attempt times out after 15s and the whole request is capped
+at a 35s shared budget, so a slow or rate-limited provider rolls to the next
+instead of hanging the UI.
 
 Overrides (optional, defaults shown):
 
@@ -73,13 +77,21 @@ Overrides (optional, defaults shown):
 | --- | --- |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` |
-| `GEMINI_MODEL` | `gemini-3.8-flash` |
+| `CEREBRAS_MODEL` | `qwen-3.8-27b` |
+| `CEREBRAS_BASE_URL` | `https://api.cerebras.ai/v1` |
+| `MISTRAL_MODEL` | `mistral-small-latest` |
+| `MISTRAL_BASE_URL` | `https://api.mistral.ai/v1` |
+| `CLOUDFLARE_MODEL` | `@cf/meta/llama-3.1-8b-instruct` |
+| `CLOUDFLARE_BASE_URL` | `https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1` |
+| `COHERE_MODEL` | `command-a-03-2025` |
+| `COHERE_BASE_URL` | `https://api.cohere.ai/compatibility/v1` |
+| `GEMINI_MODEL` | `models/gemini-flash-lite-latest` |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-| `OPENROUTER_MODEL` | `google/gemma-4-26b-a4b-it:free` |
-| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` |
 
 Free-tier model IDs rotate and deprecate — pin them via the `*_MODEL` vars when
-a provider changes its lineup.
+a provider changes its lineup. Notes: Cerebras is a paid trial (requires a card,
+$5 credit that expires), and Cloudflare needs both `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`.
 
 ## Deploy to Vercel
 

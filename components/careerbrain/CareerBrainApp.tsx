@@ -101,7 +101,11 @@ export default function CareerBrainApp({
     setToasts((current) => [...current, { id, message, tone }]);
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
-    }, 3200);
+    }, 40000);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
   useEffect(() => {
@@ -357,6 +361,14 @@ export default function CareerBrainApp({
           >
             <i className={cn(TOAST_ICONS[toast.tone], "text-base")} />
             <span>{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => dismissToast(toast.id)}
+              aria-label="Dismiss notification"
+              className="grid h-5 w-5 flex-none place-items-center rounded-full opacity-60 transition hover:bg-white/10 hover:opacity-100"
+            >
+              <i className="ph ph-x text-xs" />
+            </button>
           </div>
         ))}
       </div>

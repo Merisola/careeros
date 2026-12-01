@@ -64,7 +64,7 @@ pre,.paper{white-space:pre-wrap;font:inherit;background:var(--card);border:1px s
 .paper{padding:22px;font-size:13.5px}.paper h4{margin:14px 0 4px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:var(--acc)}.paper h4:first-child{margin-top:0}.paper p{margin:0 0 4px}
 .note{font-size:12px;color:var(--mute);margin:4px 0 12px}
 .ck{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer}.ck input{width:auto;margin:4px 0}.ck.d span{text-decoration:line-through;color:var(--mute)}
-.toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:99px;font-weight:600;z-index:30}
+.toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 8px 9px 16px;border-radius:99px;font-weight:600;z-index:30;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 28px)}.toast span{min-width:0}.toast .tx{border:0;background:none;color:inherit;font:inherit;font-size:15px;line-height:1;padding:3px 5px;cursor:pointer;opacity:.7;border-radius:50%;flex:none}.toast .tx:hover{opacity:1}
 #bg{position:fixed;inset:-30px;z-index:-1}#bgd{position:fixed;inset:0;z-index:-1;background:var(--bg);pointer-events:none}
 header{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(10px)}
 .p,.paper,pre{border-radius:var(--rad)}.card,.col,.clip{border-radius:calc(var(--rad)*.7)}.btn,input,textarea,select,.steps button,.fake{border-radius:calc(var(--rad)*.6)}
@@ -96,7 +96,8 @@ function load(){try{var s=JSON.parse(localStorage.getItem("cb3"));if(s&&s.jobs)S
 function save(){try{localStorage.setItem("cb3",JSON.stringify(S))}catch(e){}}
 function saveSettings(){if(!cfg())return;api("/api/profile",{m:"PUT",b:{settings:{weeklyGoal:S.set.goal,dealbreakers:{requireHiresEthiopia:S.db.eth,minPayUsdMonth:S.db.pay?+S.db.pay:null,maxTzGapHours:S.db.gap?+S.db.gap:null,contractTypes:S.db.ct}}}}).catch(function(){toast("Sync failed. Saved on this device.")})}
 function saveProfile(){if(!cfg())return;api("/api/profile",{m:"PUT",b:{name:S.name,baseCv:S.base,cvFormat:S.fmt.join("\n"),skills:S.sk}}).catch(function(){toast("Sync failed. Saved on this device.")})}
-function toast(m){if(!toastEl){toastEl=document.createElement("div");toastEl.className="toast";document.body.appendChild(toastEl)}toastEl.textContent=m;clearTimeout(tT);tT=setTimeout(function(){toastEl.remove();toastEl=null},4500)}
+function dismissToast(){clearTimeout(tT);if(!toastEl)return;toastEl.remove();toastEl=null}
+function toast(m){if(!toastEl){toastEl=document.createElement("div");toastEl.className="toast";toastEl.setAttribute("role","status");var ts=document.createElement("span");toastEl.appendChild(ts);var tb=document.createElement("button");tb.type="button";tb.className="tx";tb.setAttribute("aria-label","Dismiss");tb.textContent="✕";tb.onclick=dismissToast;toastEl.appendChild(tb);document.body.appendChild(toastEl)}toastEl.firstChild.textContent=m;clearTimeout(tT);tT=setTimeout(dismissToast,40000)}
 function J(id){return S.jobs.filter(function(j){return j.id===id})[0]}
 function due(){return S.jobs.filter(function(j){return j.st==="Applied"&&j.applied&&days(j.applied)>=5})}
 function sc(n){return n>=7?"g":n>=5?"w":"r"}function cl(n){return n>=7?"var(--g)":n>=5?"var(--w)":"var(--r)"}

@@ -67,7 +67,11 @@ export default function CareerOSApp({
     setToasts((prev) => [...prev, { id, message, tone }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((toast) => toast.id !== id));
-    }, 4000);
+    }, 40000);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
   }, []);
 
   useEffect(() => {
@@ -266,6 +270,14 @@ export default function CareerOSApp({
               )}
             />
             <span>{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => dismissToast(toast.id)}
+              aria-label="Dismiss notification"
+              className="grid h-5 w-5 flex-none place-items-center rounded-full opacity-60 transition hover:bg-white/10 hover:opacity-100"
+            >
+              <i className="ph-bold ph-x text-xs" />
+            </button>
           </div>
         ))}
       </div>

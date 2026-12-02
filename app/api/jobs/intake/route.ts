@@ -113,6 +113,7 @@ export async function POST(req: NextRequest) {
       source: extraction.source,
       extraction: extraction.extraction,
       notes: typeof body.notes === "string" ? body.notes : "",
+      isDemo: body.isDemo === true,
     });
 
     // Keep the original response shape; new fields are additive.
@@ -126,6 +127,7 @@ export async function POST(req: NextRequest) {
         needsReview: job.needsReview,
         title: job.title,
         company: job.company,
+        isDemo: job.isDemo,
       },
       201,
       {

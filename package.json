@@ -14,7 +14,8 @@
     "db:push": "prisma db push",
     "db:prepush": "tsx scripts/prepush-dedupe.ts",
     "fixtures:capture": "tsx scripts/capture-fixtures.ts",
-    "gen:html": "tsx scripts/generate-html.ts"
+    "gen:html": "tsx scripts/generate-html.ts",
+    "telegram:setup": "tsx scripts/setup-telegram.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

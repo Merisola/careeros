@@ -22,6 +22,7 @@ function profile(overrides: Partial<ProfileUI> = {}): ProfileUI {
     workModePreference: "Remote (Preferred)",
     targetCompensation: "",
     portfolioLinks: [],
+    jobSites: [],
     experienceBlocks: [],
     skillProfile,
     baseCv: "",

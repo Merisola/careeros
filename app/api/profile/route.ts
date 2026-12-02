@@ -4,6 +4,7 @@ import { db, getProfile } from "@/lib/db";
 import { readJsonBody } from "@/lib/http";
 import { mergeHuntSettings } from "@/lib/settings";
 import { parseSkillProfile, withHuntSettings, withSkillProfile } from "@/lib/skills";
+import { normalizeJobSites } from "@/lib/sites";
 import { normalizeBlocks, normalizePortfolio, toProfileUI } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
@@ -80,6 +81,16 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: "portfolioLinks must be an array" }, { status: 400 });
     }
     data.portfolioLinks = normalizePortfolio(body.portfolioLinks);
+  }
+
+  // jobSites is a full-list replace. Saving it is the only thing that flips
+  // jobSitesCustomized — an unrelated profile PUT must never touch the flag.
+  if (body.jobSites !== undefined) {
+    if (!Array.isArray(body.jobSites)) {
+      return NextResponse.json({ error: "jobSites must be an array" }, { status: 400 });
+    }
+    data.jobSites = normalizeJobSites(body.jobSites);
+    data.jobSitesCustomized = true;
   }
 
   const settingsHasSkillProfile =

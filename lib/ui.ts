@@ -3,6 +3,7 @@ import { addisDaysBetween } from "./dates";
 import { evaluateFit } from "./fit";
 import { parseHuntSettings } from "./settings";
 import { classifyJobSkills, parseSkillProfile } from "./skills";
+import { resolveJobSites } from "./sites";
 import type {
   ApiTokenUI,
   ExperienceBlock,
@@ -401,6 +402,7 @@ export function toProfileUI(p: Profile): ProfileUI {
     workModePreference: p.workModePreference,
     targetCompensation: p.targetCompensation,
     portfolioLinks: normalizePortfolio(p.portfolioLinks),
+    jobSites: resolveJobSites(p.jobSites, p.jobSitesCustomized),
     experienceBlocks: normalizeBlocks(p.blocks),
     skillProfile: parseSkillProfile(p.settings),
     baseCv: p.baseCv ?? "",

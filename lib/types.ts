@@ -8,6 +8,12 @@ export type PortfolioLink = {
   pitch: string;
 };
 
+export type JobSite = {
+  id: string;
+  title: string;
+  url: string;
+};
+
 export type VerificationStatus = "verified" | "needs-review" | "unverified";
 
 // ---------------------------------------------------------------------------
@@ -100,6 +106,8 @@ export type ProfileUI = {
   workModePreference: string;
   targetCompensation: string;
   portfolioLinks: PortfolioLink[];
+  /** Job-hunt sites for the Boards view (resolved: defaults when never customised). */
+  jobSites: JobSite[];
   experienceBlocks: ExperienceBlock[];
   /** Depth, adjacency and the growth log (stored in Profile.settings.skillProfile). */
   skillProfile: SkillProfile;

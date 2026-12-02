@@ -29,6 +29,13 @@ model Profile {
   skills   String[] @default([])
   settings Json     @default("{}")
   mcpSecret String  @default("")
+
+  // Job-hunt sites ("Boards" view). Empty + not-customized means "never edited"
+  // and shows the seeded defaults; customized=true means the stored list is
+  // authoritative even when empty (the user deliberately removed everything).
+  jobSites           Json    @default("[]")
+  jobSitesCustomized Boolean @default(false)
+
   updatedAt DateTime @updatedAt
 }
 

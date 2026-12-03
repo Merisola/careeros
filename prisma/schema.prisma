@@ -62,6 +62,8 @@ model Job {
   tzGapHours     Int?
   hiresEthiopia  Boolean?
   contractType   String?
+  location       String    @default("")
+  seniority      String    @default("")
   notes          String    @default("")
   needsReview    Boolean   @default(false)
   source         String    @default("")

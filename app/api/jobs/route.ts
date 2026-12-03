@@ -31,6 +31,8 @@ export async function GET(req: NextRequest) {
         tzGapHours: job.tzGapHours,
         hiresEthiopia: job.hiresEthiopia,
         contractType: job.contractType,
+        location: job.location,
+        seniority: job.seniority,
         jdText: job.jdText,
         jdSummary: job.jdText.replace(/\s+/g, " ").trim().slice(0, 200),
         keywords: job.keywords,

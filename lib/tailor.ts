@@ -301,6 +301,21 @@ export function buildChanges(
   return changes;
 }
 
+/**
+ * Score of the tailored CV against this JD. Exact skills count fully, adjacent
+ * (transferable) skills count partially because the CV frames them as evidence,
+ * and real gaps still count against. Mirrors the 1-10 scale of the job fit.
+ */
+export function tailoredFitScore(matches: SkillMatch[]): number | null {
+  if (!matches.length) return null;
+  const matched = matches.filter((match) => match.kind === "matched").length;
+  const adjacent = matches.filter((match) => match.kind === "adjacent").length;
+  const gaps = matches.filter((match) => match.kind === "gap").length;
+  const total = matched + adjacent + gaps;
+  if (!total) return null;
+  return Math.max(1, Math.min(10, Math.round(((matched + 0.6 * adjacent) / total) * 10)));
+}
+
 function buildAnalysis(input: {
   job: Job;
   profile: ProfileUI;
@@ -348,6 +363,7 @@ function buildAnalysis(input: {
     profileUpdatedAt: input.profile.updatedAt,
     changes: buildChanges(input.cv, input.profile, input.job, skillMatches),
     skillMatches,
+    tailoredFitScore: tailoredFitScore(skillMatches),
   };
 }
 
@@ -983,6 +999,7 @@ export async function saveKitDraft(
         diff: base ? diffKit(base, trimmed) : undefined,
         changes: buildChanges(cv, profile, job, savedSkillMatches),
         skillMatches: savedSkillMatches,
+        tailoredFitScore: tailoredFitScore(savedSkillMatches),
         warnings: unique([
           ...baseAnalysis.warnings,
           ...(base?.status === "Approved"

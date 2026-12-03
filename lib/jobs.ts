@@ -24,6 +24,8 @@ export type CreateJobInput = {
   tzGapHours?: number | null;
   hiresEthiopia?: boolean | null;
   contractType?: string | null;
+  location?: string;
+  seniority?: string;
   notes?: string;
   needsReview?: boolean;
   source?: string;
@@ -135,6 +137,8 @@ async function mergeIntoExisting(
       tzGapHours: existing.tzGapHours ?? input.tzGapHours ?? null,
       hiresEthiopia: existing.hiresEthiopia ?? input.hiresEthiopia ?? null,
       contractType: existing.contractType ?? input.contractType ?? null,
+      location: existing.location || input.location || "",
+      seniority: existing.seniority || input.seniority || "",
       notes: existing.notes || input.notes || "",
       needsReview: existing.needsReview || !!input.needsReview,
       source: existing.source || input.source || "",
@@ -178,6 +182,8 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
     tzGapHours: input.tzGapHours ?? null,
     hiresEthiopia: input.hiresEthiopia ?? null,
     contractType: input.contractType ?? null,
+    location: input.location?.trim() || "",
+    seniority: input.seniority?.trim() || "",
     notes: input.notes?.trim() || "",
     needsReview: !!input.needsReview,
     source: input.source?.trim() || "",

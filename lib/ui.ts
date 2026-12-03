@@ -387,6 +387,7 @@ export function normalizeAnalysis(v: unknown): KitAnalysis {
     diff,
     changes: normalizeChanges(raw.changes),
     skillMatches: normalizeSkillMatches(raw.skillMatches),
+    tailoredFitScore: typeof raw.tailoredFitScore === "number" ? raw.tailoredFitScore : null,
   };
 }
 
@@ -570,6 +571,8 @@ export function toJobUI(
     tzGapHours: job.tzGapHours,
     hiresEthiopia: job.hiresEthiopia,
     contractType: job.contractType,
+    location: job.location,
+    seniority: job.seniority,
     notes: job.notes,
     needsReview: job.needsReview,
     source: job.source,

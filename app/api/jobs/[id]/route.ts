@@ -51,7 +51,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const data: Record<string, unknown> = {};
 
-  for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url"] as const) {
+  for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url", "location", "seniority"] as const) {
     if (body[field] !== undefined) {
       if (typeof body[field] !== "string") {
         return NextResponse.json({ error: `${field} must be a string` }, { status: 400 });

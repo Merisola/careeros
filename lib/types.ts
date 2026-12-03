@@ -248,6 +248,8 @@ export type KitAnalysis = {
   changes?: KitTextChange[];
   /** Exact / adjacent / learnable / gap classification for this JD. */
   skillMatches?: SkillMatch[];
+  /** Fit score of the tailored CV (matched = full, adjacent = partial, gaps = against). */
+  tailoredFitScore?: number | null;
 };
 
 export type KitStatus = "Draft" | "Approved";
@@ -306,6 +308,8 @@ export type JobUI = {
   tzGapHours: number | null;
   hiresEthiopia: boolean | null;
   contractType: string | null;
+  location: string;
+  seniority: string;
   notes: string;
   needsReview: boolean;
   source: string;

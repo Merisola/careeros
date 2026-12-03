@@ -41,6 +41,8 @@ export type ExtractionResult = {
   tzGapHours: number | null;
   hiresEthiopia: boolean | null;
   contractType: ContractType | null;
+  location: string;
+  seniority: string;
   needsReview: boolean;
   source: string;
   extraction: ExtractionMeta;
@@ -55,6 +57,7 @@ type JsonLdJob = {
   payUsdMonth: number | null;
   workMode: string | null;
   hiresEthiopia: boolean | null;
+  location: string | null;
   deadline: Date | null;
 };
 
@@ -337,6 +340,7 @@ function extractJsonLd(payload: ClipperPayload): {
       payUsdMonth: salary.payUsdMonth,
       workMode,
       hiresEthiopia: inferHiresEthiopia(posting),
+      location: locations[0] ?? countries[0] ?? null,
       deadline:
         deadline && Number.isFinite(deadline.getTime()) && deadline.getFullYear() > 2000
           ? deadline
@@ -369,6 +373,8 @@ export const llmExtractionSchema = z
     tzGapHours: z.number().int().min(0).max(12).nullable(),
     hiresEthiopia: z.boolean().nullable(),
     contractType: z.enum(LLM_CONTRACT_TYPES).nullable(),
+    location: z.string().max(200).optional().nullable(),
+    seniorityLevel: z.string().max(80).optional().nullable(),
     deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     confidence: z.number().min(0).max(1),
   })
@@ -401,6 +407,8 @@ Fields:
 - tzGapHours: only when the page explicitly states a required timezone overlap or timezone gap. Otherwise null.
 - hiresEthiopia: true only when the page explicitly says it hires in Ethiopia or is remote worldwide; false only when it explicitly restricts hiring to another country; otherwise null.
 - contractType: one of ${LLM_CONTRACT_TYPES.join(", ")}, only when stated.
+- location: the duty station or office location (city and/or country) only when stated; otherwise null.
+- seniorityLevel: the required seniority or experience, e.g. "Junior", "Mid-level", "Senior", "Lead", "5+ years experience"; null when not stated or clearly implied.
 - deadline: YYYY-MM-DD only when the page explicitly gives an application deadline.
 - confidence: 0 to 1 for the title/company extraction.`;
 
@@ -627,6 +635,81 @@ function looksLikeInjection(text: string): boolean {
   );
 }
 
+/** Cheap deterministic work-mode hint for when no LLM or JSON-LD runs. */
+function inferWorkMode(text: string): string {
+  const t = text.toLowerCase();
+  if (/\bhybrid\b/.test(t)) return "Hybrid";
+  if (/\b(on[- ]?site|onsite|in[- ]?office|in[- ]?person|office[- ]?based|must be in|relocat)\b/.test(t)) {
+    return "On-Site";
+  }
+  if (/\bremote\b|work from home|work from anywhere|work anywhere|fully remote|100% remote|telecommute|distributed team/.test(t)) {
+    return "Remote";
+  }
+  return "";
+}
+
+/** Cheap deterministic seniority/experience hint for when no LLM or JSON-LD runs. */
+function inferSeniority(text: string): string {
+  const lower = text.toLowerCase();
+  const parts: string[] = [];
+  if (/\b(senior|sr\.?|lead|principal|staff|staff engineer|head of)\b/.test(lower)) {
+    parts.push("Senior");
+  } else if (/\b(junior|jr\.?|entry[- ]level|graduate|internship|intern)\b/.test(lower)) {
+    parts.push("Junior");
+  } else if (/\bmid[- ]level\b/.test(lower)) {
+    parts.push("Mid-level");
+  }
+  const years = text.match(/\b(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2})?\s*years?\b/i);
+  if (years) parts.push(`${years[1]}+ years`);
+  return parts.length ? parts.join(" · ") : "";
+}
+
+/**
+ * Cheap deterministic salary text for when no LLM or JSON-LD runs. Only fills
+ * the free-text `salary` display field — never `payUsdMonth`, which is a
+ * three-state dealbreaker and must stay null unless JSON-LD or the LLM sets it.
+ */
+function inferSalary(text: string): string | null {
+  const m = text.match(/\$\s?(\d[\d,.]*)\s*(k)?\s*(?:\s*(?:-|–|—|to)\s*\$?\s*(\d[\d,.]*)\s*(k)?)?/i);
+  if (!m) return null;
+
+  const amount = (raw: string, k?: string): number | null => {
+    let n = parseFloat(raw.replace(/,/g, ""));
+    if (!Number.isFinite(n)) return null;
+    return k ? n * 1000 : n;
+  };
+  const a = amount(m[1], m[2]);
+  if (a === null) return null;
+  const b = m[3] ? amount(m[3], m[4]) : null;
+
+  const idx = m.index ?? 0;
+  const tail = text.slice(idx, idx + m[0].length + 30).toLowerCase();
+  const hourly = /hour|\/hr|per\s*hr/.test(tail);
+  const annual = /year|annual|\/yr|per\s*yr|p\.a/.test(tail);
+  const fmt = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+  const unit = hourly ? "/hr" : annual || (b ?? a) > 20000 ? "/yr" : "/mo";
+
+  if (b !== null && b !== a) {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return `${fmt(lo)}–${fmt(hi)}${unit}`;
+  }
+  return `${fmt(a)}${unit}`;
+}
+
+/** Cheap deterministic duty-station hint for when no LLM or JSON-LD runs. */
+function inferLocation(text: string): string {
+  const m = text.match(
+    /(?:based|located|location|duty\s*station|office|headquarters?)\s*(?:in|at|:|-)?\s*([^.\n;·•|]{2,60})/i,
+  );
+  if (!m) return "";
+  const value = m[1].trim().replace(/[,;:\s]+$/, "");
+  if (!value || /^(remote|hybrid|on[- ]?site|worldwide|anywhere|global|fully remote|work from home)$/i.test(value)) {
+    return "";
+  }
+  return value;
+}
+
 export type ExtractDeps = {
   /** Pass null to disable the LLM, or a function to inject a fake in tests. */
   llm?: LlmExtractor | null;
@@ -733,17 +816,29 @@ export async function extractJob(
     (payload.workMode ?? "").trim() ||
     jsonLd.job?.workMode ||
     llmResult?.workMode ||
+    inferWorkMode(text) ||
     "Remote (Preferred)";
+  const inferredSalary = inferSalary(text);
   const salary =
     (payload.salary ?? "").trim() ||
     jsonLd.job?.salaryText ||
     llmResult?.salary ||
+    inferredSalary ||
     "";
   const jsonLdEmploymentType = jsonLd.job?.employmentType ?? null;
   const contractType =
     jsonLdEmploymentType !== null
       ? normalizeContractType(jsonLdEmploymentType)
       : llmResult?.contractType ?? null;
+  const location =
+    (llmResult?.location ?? "").trim() ||
+    jsonLd.job?.location ||
+    inferLocation(text) ||
+    "";
+  const seniority =
+    (llmResult?.seniorityLevel ?? "").trim() ||
+    inferSeniority(text) ||
+    "";
 
   const strategy = [
     manualTitle || manualCompany ? "manual" : null,
@@ -772,6 +867,8 @@ export async function extractJob(
     tzGapHours: llmResult?.tzGapHours ?? null,
     hiresEthiopia: jsonLd.job?.hiresEthiopia ?? llmResult?.hiresEthiopia ?? null,
     contractType,
+    location: location.slice(0, 200),
+    seniority: seniority.slice(0, 80),
     needsReview,
     source,
     extraction: {

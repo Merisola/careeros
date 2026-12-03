@@ -239,7 +239,7 @@ export async function renderCvPdf(input: {
   );
   for (const key of order) sectionMap[key]?.();
 
-  // Footer: page numbers and draft status. Do this after all pages exist.
+  // Footer: page numbers and name with LinkedIn. Do this after all pages exist.
   const pages = doc.getPages();
   pages.forEach((current, index) => {
     const footerY = 30;
@@ -250,23 +250,13 @@ export async function renderCvPdf(input: {
       font: regular,
       color: MUTED,
     });
-    if (input.status === "Draft") {
-      current.drawText("DRAFT - REVIEW AND APPROVE IN CAREEROS", {
-        x: MARGIN,
-        y: footerY,
-        size: 7,
-        font: bold,
-        color: rgb(0.72, 0.32, 0.2),
-      });
-    } else {
-      current.drawText(name, {
-        x: MARGIN,
-        y: footerY,
-        size: 7,
-        font: italic,
-        color: MUTED,
-      });
-    }
+    current.drawText("Meron Solomon | LinkedIn", {
+      x: MARGIN,
+      y: footerY,
+      size: 7,
+      font: italic,
+      color: MUTED,
+    });
   });
 
   doc.setTitle(`${name} - ${input.job.title} - Kit v${input.version}`);
@@ -355,23 +345,13 @@ export async function renderLetterPdf(input: {
       font: regular,
       color: MUTED,
     });
-    if (input.status === "Draft") {
-      current.drawText("DRAFT - REVIEW AND APPROVE IN CAREEROS", {
-        x: MARGIN,
-        y: footerY,
-        size: 7,
-        font: bold,
-        color: rgb(0.72, 0.32, 0.2),
-      });
-    } else {
-      current.drawText(name, {
-        x: MARGIN,
-        y: footerY,
-        size: 7,
-        font: italic,
-        color: MUTED,
-      });
-    }
+    current.drawText("Meron Solomon | LinkedIn", {
+      x: MARGIN,
+      y: footerY,
+      size: 7,
+      font: italic,
+      color: MUTED,
+    });
   });
 
   doc.setTitle(`${name} - Cover Letter - ${input.job.title}`);

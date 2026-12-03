@@ -250,7 +250,7 @@ export async function renderCvPdf(input: {
       font: regular,
       color: MUTED,
     });
-    current.drawText("Meron Solomon | LinkedIn", {
+    current.drawText("Meron Solomon", {
       x: MARGIN,
       y: footerY,
       size: 7,
@@ -345,7 +345,7 @@ export async function renderLetterPdf(input: {
       font: regular,
       color: MUTED,
     });
-    current.drawText("Meron Solomon | LinkedIn", {
+    current.drawText("Meron Solomon", {
       x: MARGIN,
       y: footerY,
       size: 7,

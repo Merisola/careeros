@@ -96,27 +96,30 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { job, duplicate } = await createJobDetailed({
-      url: extraction.url,
-      title: extraction.title,
-      company: extraction.company,
-      jdText: extraction.jdText,
-      workMode: extraction.workMode,
-      salary: extraction.salary,
-      contact: extraction.contact,
-      deadline: extraction.deadline,
-      payUsdMonth: extraction.payUsdMonth,
-      tzGapHours: extraction.tzGapHours,
-      hiresEthiopia: extraction.hiresEthiopia,
-      contractType: extraction.contractType,
-      location: extraction.location,
-      seniority: extraction.seniority,
-      needsReview: extraction.needsReview,
-      source: extraction.source,
-      extraction: extraction.extraction,
-      notes: typeof body.notes === "string" ? body.notes : "",
-      isDemo: body.isDemo === true,
-    });
+    const { job, duplicate, archived, archivedAt, archivedReason, previouslyArchived } =
+      await createJobDetailed({
+        url: extraction.url,
+        title: extraction.title,
+        company: extraction.company,
+        jdText: extraction.jdText,
+        workMode: extraction.workMode,
+        salary: extraction.salary,
+        contact: extraction.contact,
+        deadline: extraction.deadline,
+        payUsdMonth: extraction.payUsdMonth,
+        tzGapHours: extraction.tzGapHours,
+        hiresEthiopia: extraction.hiresEthiopia,
+        contractType: extraction.contractType,
+        location: extraction.location,
+        seniority: extraction.seniority,
+        needsReview: extraction.needsReview,
+        source: extraction.source,
+        extraction: extraction.extraction,
+        notes: typeof body.notes === "string" ? body.notes : "",
+        isDemo: body.isDemo === true,
+        archive: extraction.archive,
+        archiveReason: extraction.archiveReason,
+      });
 
     // Keep the original response shape; new fields are additive.
     return json(
@@ -136,6 +139,21 @@ export async function POST(req: NextRequest) {
         payUsdMonth: job.payUsdMonth,
         location: job.location,
         seniority: job.seniority,
+        tzGapHours: job.tzGapHours,
+        hiresEthiopia: job.hiresEthiopia,
+        contact: job.contact,
+        notes: job.notes,
+        source: job.source,
+        warnings: extraction.extraction.warnings,
+        inferred: extraction.extraction.inferred,
+        createdAt: job.createdAt.toISOString(),
+        deadline: job.deadline?.toISOString() ?? null,
+        expired: extraction.expired,
+        listing: extraction.listing,
+        archived,
+        archivedAt,
+        archivedReason,
+        previouslyArchived,
       },
       201,
       {

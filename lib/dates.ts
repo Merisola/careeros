@@ -204,3 +204,21 @@ export function addAddisDays(date: Date, days: number): Date {
   const start = startOfAddisDay(date);
   return new Date(start.getTime() + days * DAY_MS);
 }
+
+/**
+ * Deadline expiry is compared by Addis calendar day, not by UTC instant.
+ *
+ * A bare date like "2026-12-18" parses to 2026-12-18T00:00:00Z — which is
+ * 03:00 on Dec 18 in Addis. Comparing instants would mark the job expired at
+ * 00:00 UTC (03:00 Addis) on its own closing day. Comparing Addis day numbers
+ * keeps it open through the whole of Dec 18 in Addis and expires it on Dec 19.
+ */
+export function isDeadlineExpired(
+  deadline: Date | string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!deadline) return false;
+  const date = deadline instanceof Date ? deadline : new Date(deadline);
+  if (!Number.isFinite(date.getTime())) return false;
+  return addisDaysBetween(date, now) > 0;
+}

@@ -34,7 +34,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     body.cv && typeof body.cv === "object" ? normalizeCv(body.cv) : undefined;
 
   try {
-    const job = await saveKitDraft(
+    const result = await saveKitDraft(
       id,
       {
         ...(cv ? { cv } : {}),
@@ -46,7 +46,16 @@ export async function POST(req: NextRequest, { params }: Params) {
       },
       { kitId },
     );
-    return NextResponse.json(job, { headers: { "Cache-Control": "no-store" } });
+    // Flatten save metadata onto the JobUI shape so existing clients keep working.
+    return NextResponse.json(
+      {
+        ...result.job,
+        skipped: result.meta.skipped,
+        draftCount: result.meta.draftCount,
+        nudge: result.meta.nudge,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     if (error instanceof KitError) {
       const status = /not found|does not belong/i.test(error.message) ? 404 : 422;

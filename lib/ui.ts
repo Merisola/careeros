@@ -1,5 +1,5 @@
 import type { ApiToken, Job, Kit, Profile } from "@prisma/client";
-import { addisDaysBetween } from "./dates";
+import { addisDaysBetween, isDeadlineExpired } from "./dates";
 import { evaluateFit } from "./fit";
 import { parseHuntSettings } from "./settings";
 import { classifyJobSkills, parseSkillProfile } from "./skills";
@@ -577,6 +577,9 @@ export function toJobUI(
     needsReview: job.needsReview,
     source: job.source,
     isDemo: job.isDemo,
+    archivedAt: job.archivedAt ? job.archivedAt.toISOString() : null,
+    archivedReason: job.archivedReason,
+    expired: isDeadlineExpired(job.deadline, now),
     extraction: job.extraction,
     dealbreakers: fit.dealbreakers,
     unknowns: fit.unknowns,

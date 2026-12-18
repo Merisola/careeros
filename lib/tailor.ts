@@ -2,7 +2,7 @@ import { Prisma, type Job, type Kit, type Profile } from "@prisma/client";
 import { z } from "zod";
 import { db, getProfile } from "./db";
 import { factLockMessage, verifyCv } from "./guardrails";
-import { chatJson, llmConfig } from "./llm";
+import { chatJson, llmConfig, LlmError, type LlmFailure } from "./llm";
 import { classifyJobSkills, enrichSkillMatches } from "./skills";
 import type {
   ExperienceBlock,
@@ -29,6 +29,8 @@ export type TailorMeta = {
   mode: "ai" | "draft";
   provider: string | null;
   fallbacks: string[];
+  /** Per-provider failure details when the chain fell back or gave up. */
+  failures: LlmFailure[];
   ms: number;
 };
 
@@ -663,6 +665,7 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
   followUp12: string;
   provider: string;
   fallbacks: string[];
+  failures: LlmFailure[];
   ms: number;
 }> {
   const system = [
@@ -713,6 +716,7 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
   let prompt = user;
   let provider = "";
   let fallbacks: string[] = [];
+  let failures: LlmFailure[] = [];
   let elapsed = 0;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -721,6 +725,7 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
     });
     provider = response.provider;
     fallbacks = response.fallbacks;
+    failures = response.failures;
     elapsed = response.ms;
 
     const result = sanitizeAiResult(response.data, job, profile);
@@ -743,7 +748,15 @@ async function aiDraft(job: Job, profile: ProfileUI, skillMatches: SkillMatch[])
         verifier: "deterministic",
         skillMatches,
       });
-      return { cv: result.cv, analysis, provider, fallbacks, ms: elapsed, ...result.copy };
+      return {
+        cv: result.cv,
+        analysis,
+        provider,
+        fallbacks,
+        failures,
+        ms: elapsed,
+        ...result.copy,
+      };
     }
 
     lastErrors = errors;
@@ -799,7 +812,7 @@ export async function tailorJob(
     : classifyJobSkills(job.jdText, profile.skills, profile.skillProfile, extraTerms);
   let generated: Awaited<ReturnType<typeof aiDraft>> | ReturnType<typeof draftKit>;
   let mode = "draft";
-  let meta: TailorMeta = { mode: "draft", provider: null, fallbacks: [], ms: 0 };
+  let meta: TailorMeta = { mode: "draft", provider: null, fallbacks: [], failures: [], ms: 0 };
 
   if (wantsAi) {
     try {
@@ -810,16 +823,20 @@ export async function tailorJob(
         mode: "ai",
         provider: aiResult.provider,
         fallbacks: aiResult.fallbacks,
+        failures: aiResult.failures,
         ms: aiResult.ms,
       };
     } catch (error) {
       const fallback = draftKit(job, profile, skillMatches);
+      const failures = error instanceof LlmError ? error.failures : [];
+      const detail =
+        error instanceof Error ? error.message : "unknown error";
       fallback.analysis.warnings = unique([
         ...fallback.analysis.warnings,
-        `AI tailoring was unavailable (${error instanceof Error ? error.message : "unknown error"}). Used the deterministic draft instead.`,
+        `AI tailoring was unavailable (${detail}). Used the deterministic draft instead.`,
       ]);
       generated = fallback;
-      meta = { mode: "draft", provider: null, fallbacks: [], ms: 0 };
+      meta = { mode: "draft", provider: null, fallbacks: [], failures, ms: 0 };
     }
   } else {
     generated = draftKit(job, profile, skillMatches);
@@ -911,6 +928,88 @@ export async function approveKitVersion(jobId: number, kitId: number): Promise<J
   return updated;
 }
 
+export type ApproveAndApplyOptions = {
+  /** When true, move the job to Applied in the same call, linked to this kit. */
+  markApplied?: boolean;
+  applicationUrl?: string;
+  applicationMethod?: string;
+  applicationReference?: string;
+  appliedAt?: Date | null;
+  allowWithoutKit?: boolean;
+};
+
+/**
+ * Approve an exact kit version and (optionally) mark the job Applied in one
+ * shared flow. Used by both the HTTP approve route and the MCP approve_kit
+ * tool so the two shells cannot drift on what "Approve → Applied" records.
+ */
+export async function approveAndApply(
+  jobId: number,
+  kitId: number,
+  options: ApproveAndApplyOptions = {},
+): Promise<JobUI> {
+  const approved = await approveKitVersion(jobId, kitId);
+  if (!options.markApplied) return approved;
+
+  return updateApplicationTracking(jobId, {
+    status: "Applied",
+    appliedKitId: kitId,
+    ...(options.appliedAt !== undefined ? { appliedAt: options.appliedAt } : {}),
+    ...(options.applicationUrl !== undefined ? { applicationUrl: options.applicationUrl } : {}),
+    ...(options.applicationMethod !== undefined
+      ? { applicationMethod: options.applicationMethod }
+      : {}),
+    ...(options.applicationReference !== undefined
+      ? { applicationReference: options.applicationReference }
+      : {}),
+    ...(options.allowWithoutKit !== undefined
+      ? { allowWithoutKit: options.allowWithoutKit }
+      : {}),
+  });
+}
+
+/** Soft cap churn: after 2 existing versions, keep saving but nudge. */
+const DRAFT_NUDGE_AFTER = 2;
+
+export type SaveKitDraftMeta = {
+  /** True when the edits matched the base kit exactly, so no version was created. */
+  skipped: boolean;
+  /** Draft versions on the job after this save (or currently, when skipped). */
+  draftCount: number;
+  /** Friendly nudge once the job already has 1–2 kit versions. */
+  nudge: string | null;
+};
+
+export type SaveKitDraftResult = { job: JobUI; meta: SaveKitDraftMeta };
+
+function sameKitContent(
+  base: {
+    cv: unknown;
+    coverLetter: string;
+    portfolioAngle: string;
+    dm: string;
+    followUp5: string;
+    followUp12: string;
+  },
+  next: {
+    cv: KitCv;
+    coverLetter: string;
+    portfolioAngle: string;
+    dm: string;
+    followUp5: string;
+    followUp12: string;
+  },
+): boolean {
+  return (
+    base.coverLetter.trim() === next.coverLetter &&
+    base.portfolioAngle.trim() === next.portfolioAngle &&
+    base.dm.trim() === next.dm &&
+    base.followUp5.trim() === next.followUp5 &&
+    base.followUp12.trim() === next.followUp12 &&
+    JSON.stringify(normalizeCv(base.cv)) === JSON.stringify(next.cv)
+  );
+}
+
 function snippet(value: string, length = 220): string {
   const clean = value.replace(/\s+/g, " ").trim();
   return clean.length > length ? `${clean.slice(0, length)}…` : clean;
@@ -950,7 +1049,7 @@ export async function saveKitDraft(
     cv?: KitCv;
   },
   options: { kitId?: number } = {},
-): Promise<JobUI> {
+): Promise<SaveKitDraftResult> {
   const [profileRow, job] = await Promise.all([
     getProfile(),
     db.job.findUnique({ where: { id: jobId }, include: { kits: { orderBy: { version: "desc" } } } }),
@@ -973,7 +1072,6 @@ export async function saveKitDraft(
   const errors = verifyCv(cv, blocks, { forbiddenSkills: job.missing });
   if (errors.length) throw new KitError(factLockMessage(errors));
 
-  const version = nextVersion(job.kits);
   const trimmed = {
     coverLetter: (edits.coverLetter ?? base?.coverLetter ?? "").trim(),
     portfolioAngle: (edits.portfolioAngle ?? base?.portfolioAngle ?? "").trim(),
@@ -982,6 +1080,27 @@ export async function saveKitDraft(
     followUp12: (edits.followUp12 ?? base?.followUp12 ?? "").trim(),
   };
   const cvEdited = !!edits.cv;
+
+  const currentDraftCount = job.kits.filter((kit) => kit.status === "Draft").length;
+
+  // Suppress no-op saves: identical content would only mint an empty version
+  // and bury the one that actually matters.
+  if (base && sameKitContent(base, { ...trimmed, cv })) {
+    const unchanged = await loadJobUIWithKits(jobId);
+    if (!unchanged) throw new KitError("Job not found.");
+    return {
+      job: unchanged,
+      meta: { skipped: true, draftCount: currentDraftCount, nudge: null },
+    };
+  }
+
+  // Soft cap at 1–2 versions. Never blocks the save; just returns a nudge.
+  const nudge =
+    job.kits.length >= DRAFT_NUDGE_AFTER
+      ? `Heads up: this job already has ${job.kits.length} kit versions. Aim for 1–2 kits max — approve the best one or edit the existing draft instead of stacking more versions.`
+      : null;
+
+  const version = nextVersion(job.kits);
 
   // Manual saves never call an LLM, but the classification and the diff against
   // the Master Profile must reflect the CV being saved right now.
@@ -1051,7 +1170,10 @@ export async function saveKitDraft(
 
   const updated = await loadJobUIWithKits(jobId);
   if (!updated) throw new KitError("Job not found.");
-  return updated;
+  return {
+    job: updated,
+    meta: { skipped: false, draftCount: currentDraftCount + 1, nudge },
+  };
 }
 
 // ---------------------------------------------------------------------------

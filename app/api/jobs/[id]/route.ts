@@ -67,6 +67,28 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     data.needsReview = body.needsReview;
   }
 
+  if (body.archived !== undefined) {
+    if (typeof body.archived !== "boolean") {
+      return NextResponse.json({ error: "archived must be boolean" }, { status: 400 });
+    }
+    if (body.archived) {
+      const reason =
+        typeof body.archivedReason === "string" && body.archivedReason.trim()
+          ? body.archivedReason.trim()
+          : "Archived manually";
+      data.archivedAt = existing.archivedAt ?? new Date();
+      data.archivedReason = reason;
+    } else {
+      data.archivedAt = null;
+      data.archivedReason = "";
+    }
+  } else if (body.archivedReason !== undefined && existing.archivedAt) {
+    if (typeof body.archivedReason !== "string") {
+      return NextResponse.json({ error: "archivedReason must be a string" }, { status: 400 });
+    }
+    data.archivedReason = body.archivedReason.trim();
+  }
+
   for (const field of ["payUsdMonth", "tzGapHours"] as const) {
     if (body[field] !== undefined) {
       if (body[field] === null) data[field] = null;

@@ -19,7 +19,7 @@
     "company": "Lemon.io",
     "needsReview": true,
     "payUsdMonth": null,
-    "hiresEthiopia": null,
+    "hiresEthiopia": true,
     "contractType": null
   }
 }

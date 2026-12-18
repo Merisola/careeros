@@ -6,6 +6,7 @@ import {
   addisDaysBetween,
   formatEthiopianDate,
   fromEthiopian,
+  isDeadlineExpired,
   startOfAddisDay,
   startOfAddisWeek,
   toEthiopian,
@@ -56,6 +57,23 @@ describe("Addis Ababa day boundaries", () => {
     expect(addAddisDays(new Date("2026-01-02T00:30:00Z"), 5).toISOString()).toBe(
       "2026-01-06T21:00:00.000Z",
     );
+  });
+});
+
+describe("isDeadlineExpired", () => {
+  it("keeps a Dec 18 deadline open through the whole of Dec 18 Addis time", () => {
+    // 2026-12-18 20:59 UTC = 23:59 Addis on Dec 18 → still open.
+    expect(isDeadlineExpired("2026-12-18", new Date("2026-12-18T20:59:00Z"))).toBe(false);
+    // 2026-12-18 21:00 UTC = 00:00 Addis on Dec 19 → now expired.
+    expect(isDeadlineExpired("2026-12-18", new Date("2026-12-18T21:00:00Z"))).toBe(true);
+    // Midday Addis on the closing day is still open.
+    expect(isDeadlineExpired("2026-12-18", new Date("2026-12-18T09:00:00Z"))).toBe(false);
+  });
+
+  it("is false for a future Addis day, missing or invalid deadlines", () => {
+    expect(isDeadlineExpired("2026-12-19", new Date("2026-12-18T12:00:00Z"))).toBe(false);
+    expect(isDeadlineExpired(null, new Date("2026-12-18T12:00:00Z"))).toBe(false);
+    expect(isDeadlineExpired("not-a-date", new Date("2026-12-18T12:00:00Z"))).toBe(false);
   });
 });
 

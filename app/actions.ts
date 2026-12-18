@@ -654,7 +654,7 @@ export async function saveKitEdits(
   kitId?: number,
 ): Promise<ActionResult<JobUI>> {
   try {
-    const job = await saveKitDraft(jobId, edits, { kitId });
+    const { job } = await saveKitDraft(jobId, edits, { kitId });
     revalidatePath("/");
     return { ok: true, data: job };
   } catch (error) {

@@ -314,6 +314,10 @@ export type JobUI = {
   needsReview: boolean;
   source: string;
   isDemo: boolean;
+  archivedAt: string | null;
+  archivedReason: string;
+  /** True when the deadline is before today in Addis Ababa. */
+  expired: boolean;
   extraction: unknown;
   dealbreakers: string[];
   unknowns: string[];

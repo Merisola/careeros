@@ -7,7 +7,7 @@ import { createJobDetailed, fetchJobPage, getProgress, listJobs, pendingFollowUp
 import { mergeHuntSettings } from "@/lib/settings";
 import { parseSkillProfile, withHuntSettings, withSkillProfile } from "@/lib/skills";
 import { isJobStatus, JOB_STATUSES } from "@/lib/statuses";
-import { KitError, approveKitVersion, tailorJob, updateApplicationTracking } from "@/lib/tailor";
+import { KitError, approveAndApply, tailorJob, updateApplicationTracking } from "@/lib/tailor";
 import {
   buildDraftCv,
   formatBlockPeriod,
@@ -89,10 +89,17 @@ export const MCP_TOOLS = [
   {
     name: "approve_kit",
     description:
-      "Approve an exact kit version for a job after review. Approval snapshots the source facts; later profile edits cannot change it.",
+      "Approve an exact kit version for a job after review. Approval snapshots the source facts; later profile edits cannot change it. Set mark_applied=true to immediately move the job to Applied linked to this kit (optionally recording applicationUrl/applicationMethod/applicationReference).",
     inputSchema: {
       type: "object",
-      properties: { job_id: { type: "number" }, kit_id: { type: "number" } },
+      properties: {
+        job_id: { type: "number" },
+        kit_id: { type: "number" },
+        mark_applied: { type: "boolean" },
+        applicationUrl: str("Where the application was submitted"),
+        applicationMethod: str("company site | email | linkedin | referral | other"),
+        applicationReference: str("Submission reference / confirmation id"),
+      },
       required: ["job_id", "kit_id"],
     },
   },
@@ -141,10 +148,13 @@ export const MCP_TOOLS = [
   {
     name: "list_jobs",
     description:
-      "List saved jobs. Demo rows are excluded unless include_demo is true.",
+      "List saved jobs. Demo and archived rows are excluded by default; pass include_demo / include_archived to include them.",
     inputSchema: {
       type: "object",
-      properties: { include_demo: { type: "boolean" } },
+      properties: {
+        include_demo: { type: "boolean" },
+        include_archived: { type: "boolean" },
+      },
     },
   },
   {
@@ -205,6 +215,8 @@ export const MCP_TOOLS = [
         applicationMethod: str("company site | email | linkedin | referral | other"),
         appliedKitId: { type: "number" },
         allowWithoutKit: { type: "boolean" },
+        archived: { type: "boolean" },
+        archivedReason: str("Why the job is archived (when archived is true)"),
       },
       required: ["job_id"],
     },
@@ -386,7 +398,14 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         throw new Error("The job description is too short to save.");
       }
 
-      const { job, duplicate } = await createJobDetailed({
+      const {
+        job,
+        duplicate,
+        archived,
+        archivedAt,
+        archivedReason,
+        previouslyArchived,
+      } = await createJobDetailed({
         url: a.url ? String(a.url) : undefined,
         title: String(a.title ?? extracted?.extraction.title ?? "Untitled role"),
         company: String(a.company ?? extracted?.extraction.company ?? "Unknown"),
@@ -401,6 +420,8 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         needsReview: extracted?.extraction.needsReview ?? false,
         source: extracted?.extraction.source ?? "",
         extraction: extracted?.extraction.extraction,
+        archive: extracted?.extraction.archive,
+        archiveReason: extracted?.extraction.archiveReason,
       });
 
       return {
@@ -410,6 +431,10 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         gaps: job.missing,
         needsReview: job.needsReview,
         duplicate,
+        archived,
+        archivedAt,
+        archivedReason,
+        previouslyArchived,
       };
     }
 
@@ -530,7 +555,16 @@ export async function callTool(name: string, a: any): Promise<unknown> {
     }
 
     case "approve_kit": {
-      const job = await approveKitVersion(a.job_id, a.kit_id);
+      const job = await approveAndApply(a.job_id, a.kit_id, {
+        markApplied: a.mark_applied === true,
+        ...(a.applicationUrl !== undefined ? { applicationUrl: String(a.applicationUrl) } : {}),
+        ...(a.applicationMethod !== undefined
+          ? { applicationMethod: String(a.applicationMethod) }
+          : {}),
+        ...(a.applicationReference !== undefined
+          ? { applicationReference: String(a.applicationReference) }
+          : {}),
+      });
       return { job_id: a.job_id, kit_id: a.kit_id, job };
     }
 
@@ -594,7 +628,10 @@ export async function callTool(name: string, a: any): Promise<unknown> {
       return getProgress();
 
     case "list_jobs": {
-      const jobs = await listJobs({ includeDemo: !!a.include_demo });
+      const jobs = await listJobs({
+        includeDemo: !!a.include_demo,
+        includeArchived: !!a.include_archived,
+      });
       return jobs.map((job) => ({
         id: job.id,
         title: job.title,
@@ -606,6 +643,8 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         missing: job.missing,
         needsReview: job.needsReview,
         isDemo: job.isDemo,
+        archivedAt: job.archivedAt?.toISOString() ?? null,
+        archivedReason: job.archivedReason,
         appliedAt: job.appliedAt?.toISOString() ?? null,
         createdAt: job.createdAt.toISOString(),
         workMode: job.workMode,
@@ -695,7 +734,14 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         throw new Error("The captured job description is too short.");
       }
 
-      const { job, duplicate } = await createJobDetailed({
+      const {
+        job,
+        duplicate,
+        archived,
+        archivedAt,
+        archivedReason,
+        previouslyArchived,
+      } = await createJobDetailed({
         url: extraction.url,
         title: extraction.title,
         company: extraction.company,
@@ -708,10 +754,14 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         tzGapHours: extraction.tzGapHours,
         hiresEthiopia: extraction.hiresEthiopia,
         contractType: extraction.contractType,
+        location: extraction.location,
+        seniority: extraction.seniority,
         needsReview: extraction.needsReview,
         source: extraction.source,
         extraction: extraction.extraction,
         notes: typeof a.notes === "string" ? a.notes : "",
+        archive: extraction.archive,
+        archiveReason: extraction.archiveReason,
       });
 
       return {
@@ -723,6 +773,10 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         missing: job.missing,
         needsReview: job.needsReview,
         duplicate,
+        archived,
+        archivedAt,
+        archivedReason,
+        previouslyArchived,
       };
     }
 
@@ -742,6 +796,21 @@ export async function callTool(name: string, a: any): Promise<unknown> {
       if (a.needsReview !== undefined) {
         if (typeof a.needsReview !== "boolean") throw new Error("needsReview must be a boolean");
         data.needsReview = a.needsReview;
+      }
+
+      if (a.archived !== undefined) {
+        if (typeof a.archived !== "boolean") throw new Error("archived must be a boolean");
+        if (a.archived) {
+          const reason =
+            typeof a.archivedReason === "string" && a.archivedReason.trim()
+              ? a.archivedReason.trim()
+              : "Archived manually";
+          data.archivedAt = existing.archivedAt ?? new Date();
+          data.archivedReason = reason;
+        } else {
+          data.archivedAt = null;
+          data.archivedReason = "";
+        }
       }
 
       for (const field of ["payUsdMonth", "tzGapHours"] as const) {

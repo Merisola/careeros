@@ -1,6 +1,6 @@
 import { Prisma, type Job, type Kit } from "@prisma/client";
 import { db, getProfile } from "./db";
-import { addisDaysBetween } from "./dates";
+import { addisDaysBetween, isDeadlineExpired } from "./dates";
 import { dedupeKeyForUrl } from "./dedupe";
 import { extractJob, type ClipperPayload, type ExtractionResult } from "./extract";
 import { computeFitScore } from "./fit";
@@ -33,9 +33,52 @@ export type CreateJobInput = {
   status?: string;
   appliedAt?: Date | null;
   extraction?: unknown;
+  /** Soft-archive immediately (search-results pages). */
+  archive?: boolean;
+  archiveReason?: string;
 };
 
-export type CreateJobResult = { job: Job; duplicate: boolean };
+export type CreateJobResult = {
+  job: Job;
+  duplicate: boolean;
+  /** True when this capture is hidden from the active pipeline. */
+  archived: boolean;
+  archivedAt: string | null;
+  archivedReason: string;
+  /** ISO timestamp when the row was already archived before this capture. */
+  previouslyArchived: string | null;
+};
+
+const EXPIRED_REASON = "Expired listing";
+const LISTING_REASON = "Search-results page";
+
+function archiveDecision(input: CreateJobInput): {
+  archive: boolean;
+  reason: string;
+  expired: boolean;
+} {
+  const expired = isDeadlineExpired(input.deadline ?? null);
+  if (input.archive) {
+    return {
+      archive: true,
+      reason: input.archiveReason?.trim() || LISTING_REASON,
+      expired,
+    };
+  }
+  if (expired) return { archive: true, reason: EXPIRED_REASON, expired };
+  return { archive: false, reason: "", expired };
+}
+
+/**
+ * Pick the deadline to keep on merge: refresh an expired (or missing) one when
+ * the new capture carries a future deadline, otherwise keep the existing one.
+ */
+function pickDeadline(existing: Date | null, incoming: Date | null | undefined): Date | null {
+  if (!incoming) return existing;
+  if (!existing) return incoming;
+  if (isDeadlineExpired(existing) && !isDeadlineExpired(incoming)) return incoming;
+  return existing;
+}
 
 export function profileTags(profile: { blocks: unknown; skills?: string[] }): string[] {
   const blocks = normalizeBlocks(profile.blocks);
@@ -108,7 +151,7 @@ async function mergeIntoExisting(
   existing: Job,
   input: CreateJobInput,
   tags: string[],
-): Promise<Job> {
+): Promise<CreateJobResult> {
   const jdText =
     input.jdText.length > existing.jdText.length ? input.jdText : existing.jdText;
   const fit = computeFitScore(jdText, tags);
@@ -118,7 +161,28 @@ async function mergeIntoExisting(
       ? (input.extraction as Prisma.InputJsonValue)
       : undefined);
 
-  return db.job.update({
+  const deadline = pickDeadline(existing.deadline, input.deadline);
+  const decision = archiveDecision({ ...input, deadline });
+
+  // Re-save interaction with archivedAt:
+  // a live (future-dated) incoming deadline releases a previous archive;
+  // otherwise an archived row stays archived and the caller is told it was
+  // already archived (so it never becomes an invisible duplicate).
+  const wasArchived = existing.archivedAt;
+  const released = !!wasArchived && !!input.deadline && !isDeadlineExpired(input.deadline);
+  let archiveData: { archivedAt: Date | null; archivedReason: string };
+  if (released) {
+    archiveData = { archivedAt: null, archivedReason: "" };
+  } else if (wasArchived) {
+    archiveData = { archivedAt: wasArchived, archivedReason: existing.archivedReason };
+  } else if (decision.archive) {
+    archiveData = { archivedAt: new Date(), archivedReason: decision.reason };
+  } else {
+    archiveData = { archivedAt: null, archivedReason: "" };
+  }
+
+  const stillArchived = archiveData.archivedAt !== null;
+  const job = await db.job.update({
     where: { id: existing.id },
     data: {
       title: !existing.title || existing.title === "Untitled role" ? input.title : existing.title,
@@ -132,7 +196,7 @@ async function mergeIntoExisting(
           : existing.workMode,
       salary: existing.salary || input.salary || "",
       contact: existing.contact || input.contact || "",
-      deadline: existing.deadline ?? input.deadline ?? null,
+      deadline,
       payUsdMonth: existing.payUsdMonth ?? input.payUsdMonth ?? null,
       tzGapHours: existing.tzGapHours ?? input.tzGapHours ?? null,
       hiresEthiopia: existing.hiresEthiopia ?? input.hiresEthiopia ?? null,
@@ -140,14 +204,25 @@ async function mergeIntoExisting(
       location: existing.location || input.location || "",
       seniority: existing.seniority || input.seniority || "",
       notes: existing.notes || input.notes || "",
-      needsReview: existing.needsReview || !!input.needsReview,
+      needsReview:
+        existing.needsReview || !!input.needsReview || decision.expired || stillArchived,
       source: existing.source || input.source || "",
+      ...archiveData,
       keywords: fit.keywords,
       missing: fit.missing,
       fitScore: fit.fitScore,
       ...(extraction !== undefined ? { extraction } : {}),
-    },
+    } as Prisma.JobUpdateInput,
   });
+
+  return {
+    job,
+    duplicate: true,
+    archived: stillArchived,
+    archivedAt: stillArchived ? (archiveData.archivedAt as Date).toISOString() : null,
+    archivedReason: archiveData.archivedReason,
+    previouslyArchived: !!wasArchived && !released ? wasArchived.toISOString() : null,
+  };
 }
 
 /**
@@ -161,11 +236,12 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
   const fit = computeFitScore(jdText, tags);
   const status = isJobStatus(input.status) ? input.status : "Saved";
   const dedupeKey = dedupeKeyForUrl(input.url ?? "");
+  const decision = archiveDecision(input);
 
   if (dedupeKey) {
     const existing = await db.job.findUnique({ where: { dedupeKey } });
     if (existing) {
-      return { job: await mergeIntoExisting(existing, input, tags), duplicate: true };
+      return mergeIntoExisting(existing, input, tags);
     }
   }
 
@@ -185,11 +261,13 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
     location: input.location?.trim() || "",
     seniority: input.seniority?.trim() || "",
     notes: input.notes?.trim() || "",
-    needsReview: !!input.needsReview,
+    needsReview: !!input.needsReview || decision.archive,
     source: input.source?.trim() || "",
     isDemo: !!input.isDemo,
     status,
     appliedAt: input.appliedAt ?? (status === "Applied" ? new Date() : null),
+    archivedAt: decision.archive ? new Date() : null,
+    archivedReason: decision.archive ? decision.reason : "",
     keywords: fit.keywords,
     missing: fit.missing,
     fitScore: fit.fitScore,
@@ -199,8 +277,17 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
       : {}),
   };
 
+  const result = (job: Job): CreateJobResult => ({
+    job,
+    duplicate: false,
+    archived: decision.archive,
+    archivedAt: decision.archive ? job.archivedAt?.toISOString() ?? null : null,
+    archivedReason: decision.archive ? decision.reason : "",
+    previouslyArchived: null,
+  });
+
   try {
-    return { job: await db.job.create({ data }), duplicate: false };
+    return result(await db.job.create({ data }));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -209,7 +296,7 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
     ) {
       const existing = await db.job.findUnique({ where: { dedupeKey } });
       if (existing) {
-        return { job: await mergeIntoExisting(existing, input, tags), duplicate: true };
+        return mergeIntoExisting(existing, input, tags);
       }
     }
     throw error;
@@ -223,10 +310,13 @@ export async function createJob(input: CreateJobInput): Promise<Job> {
 export type JobWithKits = Job & { kits: Kit[] };
 
 export async function listJobs(
-  options: { includeDemo?: boolean } = {},
+  options: { includeDemo?: boolean; includeArchived?: boolean } = {},
 ): Promise<JobWithKits[]> {
   return db.job.findMany({
-    where: options.includeDemo ? {} : { isDemo: false },
+    where: {
+      ...(options.includeDemo ? {} : { isDemo: false }),
+      ...(options.includeArchived ? {} : { archivedAt: null }),
+    },
     orderBy: { createdAt: "desc" },
     include: { kits: { orderBy: { version: "desc" } } },
   });
@@ -242,6 +332,7 @@ export async function pendingFollowUps(
   const jobs = await db.job.findMany({
     where: {
       isDemo: false,
+      archivedAt: null,
       status: { in: ["Applied", "Follow-up"] },
       appliedAt: { not: null },
     },
@@ -260,7 +351,7 @@ export async function getProgress(now = new Date()) {
   const [profile, jobs] = await Promise.all([
     getProfile(),
     db.job.findMany({
-      where: { isDemo: false },
+      where: { isDemo: false, archivedAt: null },
       select: { status: true, appliedAt: true, isDemo: true },
     }),
   ]);

@@ -15,7 +15,7 @@
     "company": "Anthropic",
     "needsReview": true,
     "payUsdMonth": null,
-    "hiresEthiopia": null,
+    "hiresEthiopia": false,
     "contractType": null
   }
 }

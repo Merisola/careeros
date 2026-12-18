@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { addisParts, isDeadlineExpired } from "./dates";
 import { cleanPageText, decodeHtmlEntities, descriptionSection, htmlToText } from "./html";
 import { normalizeContractType } from "./fit";
 import type { ContractType } from "./settings";
@@ -17,6 +18,13 @@ export type ClipperPayload = {
   contact?: string;
 };
 
+/** Which dealbreaker/deadline hints were filled by deterministic inference. */
+export type InferredFields = {
+  deadline: boolean;
+  tzGapHours: boolean;
+  hiresEthiopia: boolean;
+};
+
 export type ExtractionMeta = {
   strategy: string[];
   jsonLdFound: boolean;
@@ -26,6 +34,8 @@ export type ExtractionMeta = {
   titleSource: string;
   companySource: string;
   warnings: string[];
+  inferred: InferredFields;
+  listing: boolean;
 };
 
 export type ExtractionResult = {
@@ -37,6 +47,8 @@ export type ExtractionResult = {
   salary: string;
   contact: string;
   deadline: Date | null;
+  /** True when the parsed deadline falls before today in Addis Ababa. */
+  expired: boolean;
   payUsdMonth: number | null;
   tzGapHours: number | null;
   hiresEthiopia: boolean | null;
@@ -44,6 +56,11 @@ export type ExtractionResult = {
   location: string;
   seniority: string;
   needsReview: boolean;
+  /** True when the page looks like a search-results/listing page. */
+  listing: boolean;
+  /** Intake should soft-archive this row (listing pages). */
+  archive: boolean;
+  archiveReason: string;
   source: string;
   extraction: ExtractionMeta;
 };
@@ -563,6 +580,62 @@ function cleanTitle(value: string, rawUrl: string): string {
   return title;
 }
 
+/**
+ * Listing pages and aggregators often put "… Jobs", "… Jobs in Remote" or
+ * "Job search" in the page title. Strip the listing suffix so a real role can
+ * still be recovered ("Flexible Project Manager Jobs" → "Flexible Project
+ * Manager"); a title that is nothing but listing chrome is rejected.
+ */
+const TITLE_LISTING_TAIL =
+  /\s+(?:jobs?|job openings?|open positions?|vacancies|careers?|career opportunities?|opportunities|search results|listings?)\s*$/i;
+const TITLE_LISTING_HEAD =
+  /^(?:jobs?(?!\s+application\b)|careers?|job search|search results?|find jobs?|browse jobs?|all jobs?|latest jobs?|job board|vacancies)\b/i;
+const TITLE_LISTING_BODY =
+  /\b(?:jobs?|openings|vacancies|positions)\s+(?:in|near|at|with|for)\b/i;
+
+export function cleanGenericTitle(value: string): {
+  title: string;
+  generic: boolean;
+  stripped: boolean;
+} {
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  if (!trimmed) return { title: "", generic: true, stripped: false };
+  if (TITLE_LISTING_HEAD.test(trimmed)) return { title: "", generic: true, stripped: true };
+  let cleaned = trimmed;
+  const listed = TITLE_LISTING_TAIL.test(trimmed);
+  if (listed || TITLE_LISTING_BODY.test(trimmed)) {
+    // Drop the listing phrase and anything after it ("… Jobs in Remote (Dec 3)").
+    const bodyMatch = cleaned.match(TITLE_LISTING_BODY);
+    if (bodyMatch && bodyMatch.index !== undefined && bodyMatch.index > 0) {
+      cleaned = cleaned.slice(0, bodyMatch.index).trim();
+    }
+    cleaned = cleaned
+      .replace(TITLE_LISTING_TAIL, "")
+      .replace(/\s*[-–—|,]\s*$/, "")
+      .trim();
+  }
+  if (!cleaned || TITLE_LISTING_HEAD.test(cleaned)) {
+    return { title: "", generic: true, stripped: true };
+  }
+  return { title: cleaned, generic: false, stripped: listed };
+}
+
+const COMPANY_CTA =
+  /^(?:apply(?:\s+(?:today|now|here))?|easy\s+apply|work\s+from\s+home|remote(?:\s+work)?|anywhere|worldwide|various|multiple|several|confidential|unknown|n\/?a|hiring\s+now|urgently\s+hiring|flexible|full[- ]time|part[- ]time|contract)\b/i;
+const COMPANY_NOISE =
+  /\b(?:apply today|apply now|work from home|easy apply|click apply|hiring now|urgently hiring|and \d+ more|jobs? in|company names? like)\b/i;
+
+/** True when a "company" string is really a CTA, location, or listing chrome. */
+export function isGenericCompany(value: string): boolean {
+  const v = value.replace(/\s+/g, " ").trim();
+  if (!v) return true;
+  if (COMPANY_CTA.test(v)) return true;
+  if (COMPANY_NOISE.test(v)) return true;
+  if (/\b(?:jobs?|vacancies|openings|careers?)\s*$/i.test(v)) return true;
+  if (/^[^a-z0-9]*$/i.test(v)) return true;
+  return false;
+}
+
 export function parseTitleCompany(
   pageTitle: string,
   text: string,
@@ -579,6 +652,10 @@ export function parseTitleCompany(
   }
   if (title && /\s+(?:at|@)\s+/i.test(title)) {
     title = title.split(/\s+(?:at|@)\s+/i)[0].trim();
+  }
+  if (title) {
+    const cleaned = cleanGenericTitle(cleanTitle(title, rawUrl));
+    title = cleaned.generic ? null : cleaned.title;
   }
 
   let company: string | null = null;
@@ -598,11 +675,12 @@ export function parseTitleCompany(
     );
     if (labelled) company = cleanCompany(labelled[1]);
   }
+  if (company && isGenericCompany(company)) company = null;
   if (!company) company = companyFromHost(rawUrl);
 
   if (!title) {
     const lines = text.split("\n").map((l) => l.trim());
-    title =
+    const candidate =
       lines.find(
         (line) =>
           line.length >= 3 &&
@@ -610,6 +688,10 @@ export function parseTitleCompany(
           !/^(about|company|location|salary|apply|share|save|report)\b/i.test(line) &&
           !/[.!?]$/.test(line),
       ) ?? null;
+    if (candidate) {
+      const cleaned = cleanGenericTitle(cleanTitle(candidate, rawUrl));
+      title = cleaned.generic ? null : cleaned.title;
+    }
   }
 
   return {
@@ -710,9 +792,295 @@ function inferLocation(text: string): string {
   return value;
 }
 
+// ---------------------------------------------------------------------------
+// Deterministic capture hygiene
+//
+// Search-results pages, generic CTA "companies", deadlines and dealbreaker
+// hints are inferred here so a noisy clip doesn't sit in the vault forever.
+// Anything inferred is recorded in `extraction.inferred` and warned about; a
+// negative Ethiopia inference also forces needsReview so it is never silent.
+// ---------------------------------------------------------------------------
+
+export type ListingInfo = { listing: boolean; reason: string };
+
+const SEARCH_QUERY_KEYS = new Set([
+  "q",
+  "query",
+  "keywords",
+  "keyword",
+  "search",
+  "k",
+  "sb",
+  "filter",
+  "filters",
+]);
+
+/**
+ * Detect search-results / job-listing pages. Deliberately conservative: real
+ * postings from job boards carry footer chrome like "16,412 remote jobs", so
+ * we only trust title/URL shape and explicit pagination summaries.
+ */
+export function detectListingPage(input: {
+  title?: string;
+  text?: string;
+  url?: string;
+}): ListingInfo {
+  const title = (input.title ?? "").replace(/\s+/g, " ").trim();
+  const text = input.text ?? "";
+  const url = (input.url ?? "").trim();
+
+  if (title) {
+    const titleSignals: string[] = [];
+    if (/\b\d[\d,]*\+?\s+(?:jobs|openings|positions|vacancies|results)\b/i.test(title)) {
+      titleSignals.push("job count in the title");
+    }
+    if (/\b(?:jobs?|openings|vacancies|positions)\s+(?:in|near|at|with|for)\b/i.test(title)) {
+      titleSignals.push("listing phrase in the title");
+    }
+    if (TITLE_LISTING_HEAD.test(title)) {
+      titleSignals.push("generic listing title");
+    }
+    if (/\s+jobs?\s*$/i.test(title)) titleSignals.push("title ends with Jobs");
+    if (titleSignals.length) {
+      return { listing: true, reason: `Search-results page (${titleSignals[0]})` };
+    }
+  }
+
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      const path = parsed.pathname.toLowerCase();
+      const keys = [...parsed.searchParams.keys()].map((k) => k.toLowerCase());
+      const searchPath = /\/(?:search|job[- ]?search|jobs\/search|careers\/search|job-search)\b/.test(
+        path,
+      );
+      const listPath = /\/(?:jobs?|careers?|vacancies|openings)\/?$/i.test(path);
+      const hasQuery = keys.some((k) => SEARCH_QUERY_KEYS.has(k));
+      if (searchPath || (listPath && hasQuery)) {
+        return { listing: true, reason: "Search-results URL" };
+      }
+    } catch {
+      // malformed URL — ignore
+    }
+  }
+
+  if (text) {
+    const bodySignals: Array<[RegExp, string]> = [
+      [
+        /\bshowing\s+\d[\d,]*\s*(?:-|–|to)\s*\d[\d,]*\s+of\s+[\d,]+\s+(?:jobs|results|openings)\b/i,
+        "pagination summary",
+      ],
+      [/\b\d[\d,]*\s+(?:jobs|results)\s+found\b/i, "result count"],
+      [/\bsort(?:ed)?\s+by\s*:\s*(?:relevance|date|most recent|salary)\b/i, "sort control"],
+      [/\bpage\s+\d+\s+of\s+\d+\b/i, "page counter"],
+    ];
+    for (const [pattern, label] of bodySignals) {
+      if (pattern.test(text)) {
+        return { listing: true, reason: `Search-results page (${label})` };
+      }
+    }
+  }
+
+  return { listing: false, reason: "" };
+}
+
+const MONTHS: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function validUtcDate(year: number, month: number, day: number): Date | null {
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return date;
+}
+
+function parseDateNear(raw: string, now: Date): Date | null {
+  const text = raw.replace(/\s+/g, " ").trim();
+  const nowParts = addisParts(now);
+
+  /** Yearless dates use the current Addis year, rolling forward if >60d past. */
+  const resolveYear = (year: number | undefined, month: number, day: number): number | null => {
+    if (year !== undefined) return year;
+    const sameYear = validUtcDate(nowParts.year, month, day);
+    if (!sameYear) return nowParts.year;
+    const threshold =
+      Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day) - 60 * 86_400_000;
+    return sameYear.getTime() < threshold ? nowParts.year + 1 : nowParts.year;
+  };
+
+  // 2026-12-18
+  let m = text.match(/^(\d{4})-(\d{2})-(\d{2})\b/);
+  if (m) return validUtcDate(Number(m[1]), Number(m[2]), Number(m[3]));
+
+  const MONTH_RE =
+    /(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?/i;
+
+  // December 18, 2026 · Dec 18 2026 · December 18th
+  m = text.match(new RegExp(`^${MONTH_RE.source}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?`, "i"));
+  if (m) {
+    const month = MONTHS[m[1].toLowerCase()];
+    const day = Number(m[2]);
+    const year = resolveYear(m[3] ? Number(m[3]) : undefined, month, day);
+    return year === null ? null : validUtcDate(year, month, day);
+  }
+
+  // 18 December 2026 · 18 Dec
+  m = text.match(new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE.source}(?:\\s*,?\\s*(\\d{4}))?`, "i"));
+  if (m) {
+    const day = Number(m[1]);
+    const month = MONTHS[m[2].toLowerCase()];
+    const year = resolveYear(m[3] ? Number(m[3]) : undefined, month, day);
+    return year === null ? null : validUtcDate(year, month, day);
+  }
+
+  // 12/18/2026 (US month/day/year)
+  m = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+  if (m) return validUtcDate(Number(m[3]), Number(m[1]), Number(m[2]));
+
+  return null;
+}
+
+const DEADLINE_LEAD =
+  /(?:application\s+|submission\s+)?(?:deadline|apply\s+(?:by|before|no\s+later\s+than)|applications?\s+(?:close|closes|due|must\s+be\s+(?:received|submitted))|closing\s+date|last\s+date\s+to\s+apply|last\s+day\s+to\s+apply|open\s+until|valid\s+(?:through|until)|expires?(?:\s+on)?|posting\s+closes?|job\s+closes?)\s*[:\-–—]?\s*/gi;
+
+/**
+ * Deterministic deadline fallback: only parses a date that sits right after an
+ * explicit deadline/apply-by phrase, so posting dates ("Posted Dec 3") are
+ * never mistaken for deadlines. Dates are stored as UTC midnight of the Addis
+ * calendar day; expiry compares Addis days (see isDeadlineExpired).
+ */
+export function inferDeadline(text: string, now: Date = new Date()): Date | null {
+  if (!text) return null;
+  DEADLINE_LEAD.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DEADLINE_LEAD.exec(text)) !== null) {
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 48);
+    const date = parseDateNear(after, now);
+    if (date) return date;
+  }
+  return null;
+}
+
+const TZ_OFFSET_FROM_UTC: Record<string, number> = {
+  EST: -5,
+  EDT: -4,
+  ET: -5,
+  PST: -8,
+  PDT: -7,
+  PT: -8,
+  CST: -6,
+  CDT: -5,
+  CT: -6,
+  MST: -7,
+  MDT: -6,
+  MT: -7,
+  CET: 1,
+  CEST: 2,
+  GMT: 0,
+  UTC: 0,
+  BST: 1,
+  EAT: 3,
+  GST: 4,
+  SGT: 8,
+  JST: 9,
+  AEST: 10,
+  NZST: 12,
+};
+
+const TZ_CONTEXT =
+  /(?:time\s*zones?|overlap|core\s+hours|working\s+hours|hours?\s+(?:from|behind|ahead\s+of|difference)|must\s+(?:work|overlap)|within\s+\d+\s+hours?)/i;
+
+/**
+ * Deterministic timezone-gap hint. Only fires when the text actually talks
+ * about timezone overlap/working hours, so a stray "ET" in prose is ignored.
+ * The gap is hours between Addis Ababa (UTC+3) and the named zone.
+ */
+export function inferTzGapHours(text: string): number | null {
+  if (!text) return null;
+  const tokenRe =
+    /\b(EST|EDT|ET|PST|PDT|PT|CST|CDT|CT|MST|MDT|MT|CEST|CET|GMT|UTC|BST|EAT|GST|SGT|JST|AEST|NZST)\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    const start = Math.max(0, match.index - 80);
+    const end = Math.min(text.length, match.index + match[0].length + 80);
+    const window = text.slice(start, end);
+    if (!TZ_CONTEXT.test(window)) continue;
+    const offset = TZ_OFFSET_FROM_UTC[match[1]];
+    if (offset === undefined) continue;
+    const gap = Math.abs(3 - offset);
+    if (Number.isInteger(gap)) return gap;
+  }
+  return null;
+}
+
+const LOCKED_PLACE =
+  "(?:the\\s+)?(?:us|u\\.s\\.?|usa|united\\s+states|uk|u\\.k\\.?|united\\s+kingdom|eu|europe|canada|australia|germany|india|singapore|new\\s+zealand|ireland|south\\s+africa|nigeria|kenya)";
+
+// Jurisdiction-locked phrases only. Generic boilerplate such as "no visa
+// sponsorship" or "must be authorized to work in your country of residence" is
+// deliberately NOT matched: it is compatible with remote work from Ethiopia.
+const JURISDICTION_LOCK_PATTERNS: RegExp[] = [
+  /\b(?:us|u\.s\.?|usa|uk|u\.k\.?|eu|canada|australia)[- ]based\s+(?:only|candidates?|applicants?|residents?|roles?|positions?)\b/i,
+  /\b(?:must\s+be|only)\s+(?:us|u\.s\.?|usa|uk|u\.k\.?|eu|canada|australia)[- ]based\b/i,
+  /\b(?:us|u\.s\.?|usa|uk|u\.k\.?|eu|canada|australia)[\s-]+(?:only|residents?|citizens?)\b/i,
+  new RegExp(`\\b(?:must|need\\s+to|required\\s+to|have\\s+to)\\s+(?:be\\s+)?(?:located|based|reside|residing|live|living)\\s+(?:in|within)\\s+${LOCKED_PLACE}\\b`, "i"),
+  new RegExp(`\\bauthori[sz]ed\\s+to\\s+work\\s+in\\s+${LOCKED_PLACE}\\b`, "i"),
+  new RegExp(`\\bauthori[sz]ation\\s+to\\s+work\\s+in\\s+${LOCKED_PLACE}\\b`, "i"),
+  new RegExp(`\\b(?:work\\s+authori[sz]ation|right\\s+to\\s+work|work\\s+permit)\\s+(?:in|for)\\s+${LOCKED_PLACE}\\b`, "i"),
+  new RegExp(`\\bonly\\s+(?:candidates|applicants|residents)\\s+(?:based|located|residing)\\s+in\\s+${LOCKED_PLACE}\\b`, "i"),
+  new RegExp(`\\b${LOCKED_PLACE}\\s+(?:work\\s+)?authori[sz]ation\\s+(?:is\\s+)?required\\b`, "i"),
+];
+
+const ETHIOPIA_MENTION = /\b(?:ethiopia|ethiopian|addis\s+ababa)\b/i;
+const WORLDWIDE_MENTION =
+  /\b(?:worldwide|work\s+from\s+anywhere|anywhere\s+in\s+the\s+world|remote\s+worldwide|global(?:ly)?\s+remote|all\s+countries|international\s+applicants|any\s+location|anywhere)\b/i;
+
+/**
+ * Deterministic hiresEthiopia hint. Order matters:
+ * 1. explicit Ethiopia mention → true
+ * 2. jurisdiction-locked phrase → false
+ * 3. worldwide/anywhere remote → true
+ * 4. otherwise unknown (null)
+ */
+export function inferHiresEthiopiaFromText(text: string): boolean | null {
+  if (!text) return null;
+  if (ETHIOPIA_MENTION.test(text)) return true;
+  if (JURISDICTION_LOCK_PATTERNS.some((pattern) => pattern.test(text))) return false;
+  if (WORLDWIDE_MENTION.test(text)) return true;
+  return null;
+}
+
 export type ExtractDeps = {
   /** Pass null to disable the LLM, or a function to inject a fake in tests. */
   llm?: LlmExtractor | null;
+  /** Override "now" for deterministic deadline expiry and yearless dates. */
+  now?: Date;
 };
 
 /**
@@ -725,6 +1093,7 @@ export async function extractJob(
   deps: ExtractDeps = {},
 ): Promise<ExtractionResult> {
   const pageTitle = (payload.title ?? "").trim();
+  const now = deps.now ?? new Date();
   const rawText = payload.innerText ?? (payload.html ? htmlToText(payload.html) : "");
   const text = cleanPageText(rawText);
   const jsonLd = extractJsonLd(payload);
@@ -753,18 +1122,43 @@ export async function extractJob(
   const manualCompany = (payload.company ?? "").trim();
   const regex = parseTitleCompany(pageTitle, text, payload.url ?? "");
 
-  const title =
+  const listing = detectListingPage({ title: pageTitle, text, url: payload.url ?? "" });
+  const inferred: InferredFields = {
+    deadline: false,
+    tzGapHours: false,
+    hiresEthiopia: false,
+  };
+
+  const rawTitle =
     manualTitle ||
     jsonLd.job?.title ||
     llmResult?.title ||
     regex.title ||
     "Untitled role";
-  const company =
+  const rawCompany =
     manualCompany ||
     jsonLd.job?.company ||
     llmResult?.company ||
     regex.company ||
     "Unknown";
+
+  let title = rawTitle;
+  if (!manualTitle && rawTitle !== "Untitled role") {
+    const cleaned = cleanGenericTitle(cleanTitle(rawTitle, payload.url ?? ""));
+    if (cleaned.generic) {
+      title = "Untitled role";
+      warnings.push(`Rejected generic listing title "${rawTitle.slice(0, 80)}"`);
+    } else if (cleaned.stripped) {
+      title = cleaned.title;
+      warnings.push(`Stripped listing-page words from the title ("${title}")`);
+    }
+  }
+
+  let company = rawCompany;
+  if (!manualCompany && rawCompany !== "Unknown" && isGenericCompany(rawCompany)) {
+    company = "Unknown";
+    warnings.push(`Rejected generic company name "${rawCompany.slice(0, 80)}"`);
+  }
 
   const titleSource = manualTitle
     ? "manual"
@@ -800,7 +1194,7 @@ export async function extractJob(
   const regexUsed = titleSource === "regex" || companySource === "regex";
   const fallbackUsed = titleSource === "fallback" || companySource === "fallback";
   const llmCoreUsed = titleSource === "llm" || companySource === "llm";
-  const needsReview =
+  let needsReview =
     regexUsed ||
     fallbackUsed ||
     finalJdText.length < 50 ||
@@ -811,6 +1205,10 @@ export async function extractJob(
   if (regexUsed) warnings.push("Regex fallback supplied title/company");
   if (fallbackUsed) warnings.push("Title or company could not be determined");
   if (!jsonLd.job && !llmResult) warnings.push("No structured extraction was available");
+  if (listing.listing) {
+    needsReview = true;
+    warnings.push(`${listing.reason}: flagged for review and soft-archive.`);
+  }
 
   const workMode =
     (payload.workMode ?? "").trim() ||
@@ -840,6 +1238,55 @@ export async function extractJob(
     inferSeniority(text) ||
     "";
 
+  // Deadlines: JSON-LD → LLM → deterministic "apply by / deadline" regex.
+  let deadline = jsonLd.job?.deadline ?? parseDateOnly(llmResult?.deadline ?? null);
+  if (!deadline) {
+    const guessed = inferDeadline(finalJdText || text, now);
+    if (guessed) {
+      deadline = guessed;
+      inferred.deadline = true;
+      warnings.push(
+        `Deadline ${guessed.toISOString().slice(0, 10)} inferred from the description — verify it.`,
+      );
+    }
+  }
+
+  // Dealbreaker hints: LLM/JSON-LD first; deterministic fallback records its
+  // inference and a negative Ethiopia verdict forces review.
+  let tzGapHours = llmResult?.tzGapHours ?? null;
+  if (tzGapHours == null) {
+    const guessed = inferTzGapHours(finalJdText || text);
+    if (guessed != null) {
+      tzGapHours = guessed;
+      inferred.tzGapHours = true;
+      warnings.push(`Time-zone gap of ${guessed}h inferred from the description — verify it.`);
+    }
+  }
+  let hiresEthiopia = jsonLd.job?.hiresEthiopia ?? llmResult?.hiresEthiopia ?? null;
+  if (hiresEthiopia == null) {
+    // Use the whole cleaned page: eligibility/authorization requirements often
+    // sit outside the trimmed description section ("Logistics", footers).
+    const guessed = inferHiresEthiopiaFromText(`${finalJdText}\n${text}`.trim());
+    if (guessed !== null) {
+      hiresEthiopia = guessed;
+      inferred.hiresEthiopia = true;
+      warnings.push(
+        guessed
+          ? "Hires in Ethiopia inferred from the description — verify it."
+          : "Not open to Ethiopia inferred from a jurisdiction-locked phrase — verify it.",
+      );
+      if (guessed === false) needsReview = true;
+    }
+  }
+
+  const expired = isDeadlineExpired(deadline, now);
+  if (expired && deadline) {
+    needsReview = true;
+    warnings.push(
+      `Deadline ${deadline.toISOString().slice(0, 10)} has already passed — flagged as expired.`,
+    );
+  }
+
   const strategy = [
     manualTitle || manualCompany ? "manual" : null,
     jsonLd.found ? "jsonld" : null,
@@ -862,14 +1309,18 @@ export async function extractJob(
     workMode,
     salary: salary.slice(0, 200),
     contact: (payload.contact ?? "").trim().slice(0, 200),
-    deadline: jsonLd.job?.deadline ?? parseDateOnly(llmResult?.deadline ?? null),
+    deadline,
+    expired,
     payUsdMonth: jsonLd.job?.payUsdMonth ?? llmResult?.payUsdMonth ?? null,
-    tzGapHours: llmResult?.tzGapHours ?? null,
-    hiresEthiopia: jsonLd.job?.hiresEthiopia ?? llmResult?.hiresEthiopia ?? null,
+    tzGapHours,
+    hiresEthiopia,
     contractType,
     location: location.slice(0, 200),
     seniority: seniority.slice(0, 80),
     needsReview,
+    listing: listing.listing,
+    archive: listing.listing,
+    archiveReason: listing.listing ? listing.reason : "",
     source,
     extraction: {
       strategy,
@@ -880,6 +1331,8 @@ export async function extractJob(
       titleSource,
       companySource,
       warnings,
+      inferred,
+      listing: listing.listing,
     },
   };
 }

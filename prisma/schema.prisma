@@ -72,6 +72,12 @@ model Job {
   dedupeKey      String?   @unique
   updatedAt      DateTime  @updatedAt
 
+  // Capture hygiene. Search-result pages and expired listings are flagged and
+  // soft-archived (hidden from the active pipeline and weekly goal) instead of
+  // silently deleted. Re-capturing with a future deadline clears archivedAt.
+  archivedAt     DateTime?
+  archivedReason String    @default("")
+
   // Application submission tracking. appliedAt already exists above.
   applicationUrl       String  @default("")
   applicationReference String  @default("")
@@ -84,6 +90,7 @@ model Job {
   @@index([isDemo, status])
   @@index([appliedAt])
   @@index([createdAt])
+  @@index([archivedAt])
 }
 
 // One immutable snapshot per tailoring run. Never overwrite, so you keep every version.

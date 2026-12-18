@@ -2,7 +2,13 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  cleanGenericTitle,
+  detectListingPage,
   extractJob,
+  inferDeadline,
+  inferHiresEthiopiaFromText,
+  inferTzGapHours,
+  isGenericCompany,
   parseLlmExtraction,
   parseTitleCompany,
   type ClipperPayload,
@@ -30,6 +36,13 @@ const fixtures: Fixture[] = readdirSync(fixtureDir)
   .filter((file) => file.endsWith(".json"))
   .map((file) => JSON.parse(readFileSync(join(fixtureDir, file), "utf8")) as Fixture);
 
+/**
+ * Fixture expectations were captured before the 2026-11-29 deadlines in the
+ * saved JSON-LD. Freezing "now" keeps the 3-state dealbreaker gate deterministic
+ * instead of flipping needsReview as real time passes; expiry has its own tests.
+ */
+const FIXTURE_NOW = new Date("2026-11-20T12:00:00Z");
+
 describe("real clipper fixtures", () => {
   it("has at least 10 saved pages", () => {
     expect(fixtures.length).toBeGreaterThanOrEqual(10);
@@ -38,7 +51,7 @@ describe("real clipper fixtures", () => {
   it("meets the 90% title/company accuracy gate", async () => {
     const results = await Promise.all(
       fixtures.map(async (fixture) => {
-        const result = await extractJob(fixture.payload, { llm: null });
+        const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
         return {
           name: fixture.name,
           titleOk: result.title === fixture.expected.title,
@@ -60,7 +73,7 @@ describe("real clipper fixtures", () => {
   it.each(fixtures.map((fixture) => [fixture.name, fixture] as const))(
     "keeps three-state dealbreakers honest: %s",
     async (_name, fixture) => {
-      const result = await extractJob(fixture.payload, { llm: null });
+      const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
       expect(result.needsReview).toBe(fixture.expected.needsReview);
       expect(result.payUsdMonth).toBe(fixture.expected.payUsdMonth);
       expect(result.hiresEthiopia).toBe(fixture.expected.hiresEthiopia);
@@ -68,7 +81,7 @@ describe("real clipper fixtures", () => {
     },
   );
 
-  it("never lets the regex fallback fill a dealbreaker field", async () => {
+  it("never fabricates pay/contract on the regex path and flags inferred dealbreakers", async () => {
     const textOnly = fixtures.filter(
       (f) =>
         !Array.isArray(f.payload.jsonLd) ||
@@ -77,19 +90,31 @@ describe("real clipper fixtures", () => {
     );
     expect(textOnly.length).toBeGreaterThan(0);
     for (const fixture of textOnly) {
-      const result = await extractJob(fixture.payload, { llm: null });
+      const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
       expect(result.extraction.regexUsed).toBe(true);
       expect(result.needsReview).toBe(true);
+      // Pay and contract type are dealbreakers and must never be guessed.
       expect(result.payUsdMonth).toBeNull();
-      expect(result.tzGapHours).toBeNull();
-      expect(result.hiresEthiopia).toBeNull();
       expect(result.contractType).toBeNull();
+      const warningText = result.extraction.warnings.join(" ");
+      if (result.extraction.inferred.hiresEthiopia) {
+        expect(result.hiresEthiopia).not.toBeNull();
+        expect(warningText).toMatch(/Ethiopia|jurisdiction-locked/i);
+      } else {
+        expect(result.hiresEthiopia).toBeNull();
+      }
+      if (result.extraction.inferred.tzGapHours) {
+        expect(result.tzGapHours).not.toBeNull();
+        expect(warningText).toMatch(/Time-zone gap/i);
+      } else {
+        expect(result.tzGapHours).toBeNull();
+      }
     }
   });
 
   it("renders JSON-LD descriptions as plain text, not HTML", async () => {
     const fixture = fixtures.find((f) => f.name === "remotive-fullstack-contract")!;
-    const result = await extractJob(fixture.payload, { llm: null });
+    const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
     expect(result.jdText.length).toBeGreaterThan(200);
     expect(result.jdText).not.toMatch(/<\/?[a-z][^>]*>/i);
     expect(result.jdText).not.toContain("&nbsp;");
@@ -97,7 +122,7 @@ describe("real clipper fixtures", () => {
 
   it("extracts an explicit USD yearly range as a monthly figure", async () => {
     const fixture = fixtures.find((f) => f.name === "ashby-openai-account-associate")!;
-    const result = await extractJob(fixture.payload, { llm: null });
+    const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
     expect(result.payUsdMonth).toBe(10_000);
     expect(result.salary).toContain("108,000");
     expect(result.salary).toContain("120,000");
@@ -106,8 +131,17 @@ describe("real clipper fixtures", () => {
 
   it("keeps explicit Ethiopia eligibility true", async () => {
     const fixture = fixtures.find((f) => f.name === "remotive-fullstack-contract")!;
-    const result = await extractJob(fixture.payload, { llm: null });
+    const result = await extractJob(fixture.payload, { llm: null, now: FIXTURE_NOW });
     expect(result.hiresEthiopia).toBe(true);
+  });
+
+  it("flags a deadline that has already passed in Addis Ababa", async () => {
+    const fixture = fixtures.find((f) => f.name === "remotive-office-assistant")!;
+    const after = new Date("2026-12-18T12:00:00Z");
+    const result = await extractJob(fixture.payload, { llm: null, now: after });
+    expect(result.expired).toBe(true);
+    expect(result.needsReview).toBe(true);
+    expect(result.extraction.warnings.join(" ")).toMatch(/already passed/i);
   });
 });
 
@@ -136,6 +170,7 @@ describe("LLM stage", () => {
   it("uses a validated LLM result when JSON-LD is absent", async () => {
     const result = await extractJob(payload, {
       llm: async () => baseLlm,
+      now: FIXTURE_NOW,
     });
     expect(result.title).toBe("Staff Product Manager");
     expect(result.company).toBe("Acme");
@@ -151,6 +186,7 @@ describe("LLM stage", () => {
     const fixture = fixtures.find((f) => f.name === "remotive-wordpress-theme-plugin")!;
     const result = await extractJob(fixture.payload, {
       llm: async () => ({ ...baseLlm, title: "WRONG", company: "WRONG CO" }),
+      now: FIXTURE_NOW,
     });
     expect(result.title).toBe(fixture.expected.title);
     expect(result.company).toBe(fixture.expected.company);
@@ -159,6 +195,7 @@ describe("LLM stage", () => {
   it("marks low-confidence LLM core facts for review", async () => {
     const result = await extractJob(payload, {
       llm: async () => ({ ...baseLlm, confidence: 0.4 }),
+      now: FIXTURE_NOW,
     });
     expect(result.needsReview).toBe(true);
   });
@@ -205,5 +242,122 @@ describe("regex fallback", () => {
       "https://www.linkedin.com/jobs/view/123",
     );
     expect(parsed.company).toBeNull();
+  });
+});
+
+describe("inferHiresEthiopiaFromText negative-regex boundaries", () => {
+  it.each([
+    ["No visa sponsorship is available for this role.", null],
+    ["We are unable to sponsor visas.", null],
+    ["Authorized to work in your country of residence.", null],
+    ["Must have the right to work in your country of residence.", null],
+    ["Join us — we work across time zones.", null],
+    ["Tell us about your experience with US-based clients.", null],
+    ["We are not able to sponsor visas for fellows.", null],
+  ])("does not read generic boilerplate as a jurisdiction lock: %s", (text, expected) => {
+    expect(inferHiresEthiopiaFromText(text)).toBe(expected);
+  });
+
+  it.each([
+    "Authorized to work in the US.",
+    "Must be authorized to work in the United States without sponsorship.",
+    "Must reside in the US.",
+    "Candidates must be based in the UK.",
+    "US only.",
+    "Only candidates residing in Canada.",
+    "Work authorization in the UK is required.",
+    "Applicants must be located in the EU.",
+  ])("reads jurisdiction-locked wording as not hiring in Ethiopia: %s", (text) => {
+    expect(inferHiresEthiopiaFromText(text)).toBe(false);
+  });
+
+  it.each([
+    "We hire in Ethiopia.",
+    "Open to candidates in Addis Ababa.",
+    "Work from anywhere in the world.",
+    "This is a worldwide remote role.",
+    "Open to candidates worldwide.",
+  ])("reads explicit or worldwide eligibility as true: %s", (text) => {
+    expect(inferHiresEthiopiaFromText(text)).toBe(true);
+  });
+
+  it("prefers an explicit Ethiopia mention over jurisdiction-lock boilerplate", () => {
+    expect(
+      inferHiresEthiopiaFromText(
+        "We hire in Ethiopia. For other roles you must be authorized to work in the US.",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("deterministic capture hygiene", () => {
+  it("extracts a deadline only next to an explicit deadline/apply-by phrase", () => {
+    expect(inferDeadline("Applications close December 18, 2026.", FIXTURE_NOW)?.toISOString()).toBe(
+      "2026-12-18T00:00:00.000Z",
+    );
+    expect(inferDeadline("Apply by Dec 18.", new Date("2026-12-01T12:00:00Z"))?.toISOString()).toBe(
+      "2026-12-18T00:00:00.000Z",
+    );
+    expect(inferDeadline("Posted December 18, 2026.", FIXTURE_NOW)).toBeNull();
+    expect(inferDeadline("Deadline: 2027-01-05", FIXTURE_NOW)?.toISOString()).toBe(
+      "2027-01-05T00:00:00.000Z",
+    );
+  });
+
+  it("infers a timezone gap only when the text talks about overlap/hours", () => {
+    expect(inferTzGapHours("We need 4 hours of overlap with EST core hours.")).toBe(8);
+    expect(inferTzGapHours("You must overlap with CET working hours.")).toBe(2);
+    expect(inferTzGapHours("Our team chats about ET in prose.")).toBeNull();
+  });
+
+  it("detects search-results pages conservatively", () => {
+    expect(
+      detectListingPage({
+        title: "Jobs in Remote",
+        text: "Senior Engineer\nAcme\nApply now",
+        url: "https://example.com/jobs",
+      }).listing,
+    ).toBe(true);
+    expect(
+      detectListingPage({
+        title: "Senior Engineer at Acme",
+        text: "Showing 1–20 of 4,512 jobs\nSort by: Relevance\nPage 1 of 10",
+        url: "https://example.com/jobs/senior-engineer",
+      }).listing,
+    ).toBe(true);
+    expect(
+      detectListingPage({
+        title: "Jobs",
+        text: "",
+        url: "https://boards.example.com/jobs?q=engineer",
+      }).listing,
+    ).toBe(true);
+    // Real posting with job-board footer chrome must NOT be treated as a listing.
+    expect(
+      detectListingPage({
+        title: "Job Application for Applied Scientist, Engineering at Anthropic",
+        text: "About the role\nBuild things.\n16,412 remote jobs added this week\nFind Remote Jobs",
+        url: "https://job-boards.greenhouse.io/anthropic/jobs/5468939008",
+      }).listing,
+    ).toBe(false);
+  });
+
+  it("cleans listing-page title noise without rejecting real roles", () => {
+    expect(cleanGenericTitle("Flexible Project Manager Jobs").title).toBe("Flexible Project Manager");
+    expect(cleanGenericTitle("Jobs").generic).toBe(true);
+    expect(cleanGenericTitle("Jobs in Addis Ababa").generic).toBe(true);
+    expect(cleanGenericTitle("Job Application for Applied Scientist at Anthropic")).toMatchObject({
+      generic: false,
+      title: "Job Application for Applied Scientist at Anthropic",
+    });
+  });
+
+  it("rejects generic CTA company strings but keeps real companies", () => {
+    expect(isGenericCompany("Apply today")).toBe(true);
+    expect(isGenericCompany("Easy Apply")).toBe(true);
+    expect(isGenericCompany("Work from home")).toBe(true);
+    expect(isGenericCompany("Jobs")).toBe(true);
+    expect(isGenericCompany("Acme Corp")).toBe(false);
+    expect(isGenericCompany("Lemon.io")).toBe(false);
   });
 });

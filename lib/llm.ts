@@ -5,7 +5,17 @@
  * response never kills a request — it rolls to the next provider.
  */
 
-export class LlmError extends Error {}
+export class LlmError extends Error {
+  failures: LlmFailure[];
+  constructor(message: string, failures: LlmFailure[] = []) {
+    super(message);
+    this.name = "LlmError";
+    this.failures = failures;
+  }
+}
+
+export type LlmFailureKind = "http" | "json" | "schema" | "error";
+export type LlmFailure = { provider: string; kind: LlmFailureKind; message: string };
 
 export type LlmProvider = {
   name: string;
@@ -22,6 +32,8 @@ export type ChatJsonResult = {
   provider: string;
   /** Providers that were tried (and failed) before the winner. */
   fallbacks: string[];
+  /** Why each failed provider (and each soft retry) was rejected. */
+  failures: LlmFailure[];
   ms: number;
 };
 
@@ -32,6 +44,8 @@ export type ChatJsonResult = {
  */
 const PER_ATTEMPT_MS = 15_000;
 const TOTAL_BUDGET_MS = 35_000;
+/** Longest we will wait on a Retry-After/backoff for one provider. */
+const MAX_BACKOFF_MS = 2_500;
 
 type ProviderDef = {
   name: string;
@@ -104,6 +118,14 @@ const PROVIDER_DEFS: ProviderDef[] = [
     baseEnv: "GEMINI_BASE_URL",
     defaultBase: "https://generativelanguage.googleapis.com/v1beta/openai/",
     defaultModel: "models/gemini-flash-lite-latest",
+  },
+  {
+    name: "openrouter",
+    keyEnv: "OPENROUTER_API_KEY",
+    modelEnv: "OPENROUTER_MODEL",
+    baseEnv: "OPENROUTER_BASE_URL",
+    defaultBase: "https://openrouter.ai/api/v1",
+    defaultModel: "openai/gpt-oss-20b:free",
   },
 ];
 
@@ -240,7 +262,52 @@ function parseJsonLoose(text: string): unknown {
 
 type ProviderAttempt =
   | { ok: true; data: unknown }
-  | { ok: false; kind: "http" | "json" | "schema" | "error"; message: string };
+  | {
+      ok: false;
+      kind: "http" | "json" | "schema" | "error";
+      message: string;
+      /** HTTP status, when kind === "http". */
+      status?: number;
+      /** Server-requested wait before retrying (Retry-After), if any. */
+      retryAfterMs?: number;
+      /** True when retrying the same provider after a short backoff may work. */
+      retryable?: boolean;
+    };
+
+/** Parse a Retry-After header: either delta-seconds or an HTTP date. */
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+  const at = Date.parse(trimmed);
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+  return undefined;
+}
+
+/** Pull a concise error message out of a provider's error body. */
+function summarizeErrorBody(raw: string): string {
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: string | { message?: unknown; code?: unknown };
+      message?: unknown;
+    };
+    const fromError =
+      typeof parsed?.error === "string"
+        ? parsed.error
+        : typeof parsed?.error?.message === "string"
+          ? parsed.error.message
+          : "";
+    const fallback = typeof parsed?.message === "string" ? parsed.message : "";
+    const msg = (fromError || fallback).replace(/\s+/g, " ").trim();
+    if (msg) return msg.slice(0, 240);
+  } catch {
+    // not JSON — fall through to the raw snippet
+  }
+  return text.slice(0, 240);
+}
 
 async function callProvider(
   provider: LlmProvider,
@@ -271,15 +338,39 @@ async function callProvider(
     });
 
     if (!response.ok) {
-      return { ok: false, kind: "http", message: `HTTP ${response.status}` };
+      let rawBody = "";
+      try {
+        rawBody = await response.text();
+      } catch {
+        // ignore unreadable error bodies
+      }
+      const detail = summarizeErrorBody(rawBody);
+      const status = response.status;
+      // 429/503/5xx are transient enough to retry the same provider briefly;
+      // other 4xx (bad key, unknown model) will never succeed on retry.
+      const retryable = status === 429 || status === 503 || status >= 500 || status === 408;
+      return {
+        ok: false,
+        kind: "http",
+        status,
+        message: `HTTP ${status}${detail ? `: ${detail}` : ""}`,
+        retryAfterMs: parseRetryAfter(response.headers?.get?.("retry-after") ?? null),
+        retryable,
+      };
     }
 
-    const content = extractContent(await response.json());
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      return { ok: false, kind: "json", message: "response body was not JSON" };
+    }
+    const content = extractContent(payload);
     let parsed: unknown;
     try {
       parsed = parseJsonLoose(content);
     } catch {
-      return { ok: false, kind: "json", message: "invalid JSON" };
+      return { ok: false, kind: "json", message: "invalid JSON in model output" };
     }
 
     if (validate) {
@@ -297,13 +388,27 @@ async function callProvider(
     return { ok: true, data: parsed };
   } catch (error) {
     const message =
-      error instanceof Error && error.name === "TimeoutError"
-        ? "timeout"
+      error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+        ? `timeout after ${timeoutMs}ms`
         : error instanceof Error
           ? error.message
           : "unknown error";
     return { ok: false, kind: "error", message };
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Capped exponential backoff with jitter (or the server's Retry-After). */
+function backoffDelay(attempt: number, retryAfterMs?: number): number {
+  if (retryAfterMs !== undefined) {
+    return Math.min(MAX_BACKOFF_MS, Math.max(0, retryAfterMs));
+  }
+  const base = 300 * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * 250);
+  return Math.min(MAX_BACKOFF_MS, base + jitter);
 }
 
 export async function chatJson(
@@ -316,20 +421,32 @@ export async function chatJson(
 
   const started = Date.now();
   const tried: string[] = [];
-  const errors: string[] = [];
+  const failures: LlmFailure[] = [];
+  const finalByProvider: string[] = [];
+
+  /** Remaining chain budget; sleeps never eat past it. */
+  const remainingBudget = () => TOTAL_BUDGET_MS - (Date.now() - started);
 
   for (const provider of providers) {
-    const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
-    if (remaining <= 0) break;
+    if (remainingBudget() <= 0) break;
     tried.push(provider.name);
 
-    // Retry soft failures (invalid JSON / schema) once on the same provider;
-    // the reasoning models flake intermittently but usually recover.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const remainingAttempt = TOTAL_BUDGET_MS - (Date.now() - started);
-      if (remainingAttempt <= 0) break;
-      const timeoutMs = Math.min(PER_ATTEMPT_MS, remainingAttempt);
+    const record = (failure: Omit<LlmFailure, "provider">) => {
+      failures.push({ provider: provider.name, ...failure });
+    };
 
+    // Up to 3 attempts per provider:
+    // - soft failures (invalid JSON / schema) retry once (2 attempts),
+    // - retryable HTTP statuses (429/503/5xx) retry with backoff (3 attempts),
+    // - non-retryable HTTP / network / timeout failures move on immediately.
+    let providerFailed = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const remainingAttempt = remainingBudget();
+      if (remainingAttempt <= 0) {
+        providerFailed = true;
+        break;
+      }
+      const timeoutMs = Math.min(PER_ATTEMPT_MS, remainingAttempt);
       const result = await callProvider(provider, system, user, timeoutMs, options.validate);
 
       if (result.ok) {
@@ -337,21 +454,44 @@ export async function chatJson(
           data: result.data,
           provider: provider.name,
           fallbacks: tried.slice(0, -1),
+          failures,
           ms: Date.now() - started,
         };
       }
 
-      if (result.kind === "http" || result.kind === "error") {
-        errors.push(`${provider.name}: ${result.message}`);
-        break; // hard failure — move to the next provider
+      record({ kind: result.kind, message: result.message });
+
+      const isHttp = result.kind === "http";
+      const canRetryHttp = isHttp && result.retryable === true && attempt < 2;
+      const canRetrySoft = !isHttp && result.kind !== "error" && attempt < 1;
+      if (!canRetryHttp && !canRetrySoft) {
+        providerFailed = true;
+        break;
       }
 
-      // soft failure (json / schema): retry once, then move on
-      if (attempt === 1) errors.push(`${provider.name}: ${result.message}`);
+      // A server asking us to wait longer than our cap is effectively a hard
+      // "come back later" — don't burn the chain budget, roll to the next provider.
+      if (canRetryHttp && result.retryAfterMs !== undefined && result.retryAfterMs > MAX_BACKOFF_MS) {
+        providerFailed = true;
+        break;
+      }
+
+      const waitMs = backoffDelay(attempt, canRetryHttp ? result.retryAfterMs : undefined);
+      if (waitMs >= remainingBudget()) {
+        providerFailed = true;
+        break;
+      }
+      await sleep(waitMs);
+    }
+
+    if (providerFailed) {
+      const last = [...failures].reverse().find((failure) => failure.provider === provider.name);
+      if (last) finalByProvider.push(`${provider.name}: ${last.message}`);
     }
   }
 
   throw new LlmError(
-    `AI failed on all providers${errors.length ? ` (${errors.join("; ")})` : ""}.`,
+    `AI failed on all providers${finalByProvider.length ? ` (${finalByProvider.join("; ")})` : ""}.`,
+    failures,
   );
 }

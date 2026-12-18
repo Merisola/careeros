@@ -151,3 +151,43 @@ UI. "Clear sample data" deletes them and cascades their kits.
   dropping the new columns, but do not drop `dedupeKey` while the unique index
   exists without a backup.
 - Database: restore the Neon branch or use Neon's point-in-time restore.
+
+## 9. Location eligibility (composite matrix)
+
+The old binary `hiresEthiopia` gate is replaced by a composite location check
+driven by three additive columns on `Job`:
+
+- `locationCountry String @default("")` — the locked country/region, display only.
+- `locationScope String?` — `ethiopia | global | restricted_other | unknown`.
+- `offersRelocation Boolean?` — three-state (`true` / `false` / `null` = silence).
+
+The hunt setting `requireHiresEthiopia` is renamed `enforceLocationEligibility`.
+`parseHuntSettings` still accepts the old key as a silent alias, so stored
+settings keep working.
+
+Eligibility is computed by the pure module `lib/eligibility.ts`:
+
+- `ethiopia` → eligible across Remote / Hybrid / On-Site.
+- `global` + `Remote` → eligible.
+- `restricted_other` + `offersRelocation === true` → eligible across **all** work
+  modes, including `Remote` (relocation sponsorship unlocks a locked region).
+- `restricted_other` without relocation → blocked, for any work mode.
+- any unknown signal (`locationScope` unknown/null, or an unknown work mode for a
+  `global` scope) → `null`, reported as an unknown and surfaced for review,
+  never auto-rejected.
+
+**No backfill is performed.** Existing rows keep `locationScope = null`, which
+resolves to `unknown` → unknown → "needs review" in the UI, never a silent
+auto-reject. `hiresEthiopia` is retained as a legacy compat column; the new
+fields drive filtering and scoring.
+
+The columns are nullable / defaulted, so `prisma db push` only *adds* them. Run
+the usual prepush (if duplicates are possible) then push:
+
+```bash
+npm run db:prepush
+npm run db:push
+```
+
+`locationScope` is a plain string (no Postgres enum), so no data rewrite is
+needed.

@@ -31,7 +31,7 @@ function profile(overrides: Partial<ProfileUI> = {}): ProfileUI {
     settings: {
       weeklyGoal: 10,
       dealbreakers: {
-        requireHiresEthiopia: false,
+        enforceLocationEligibility: false,
         minPayUsdMonth: null,
         maxTzGapHours: null,
         contractTypes: [],

@@ -1,3 +1,4 @@
+import { isLocationEligible, eligibilityReason, type LocationScope } from "./eligibility";
 import type { ContractType, DealbreakerSettings } from "./settings";
 import { CONTRACT_TYPES } from "./settings";
 
@@ -6,6 +7,11 @@ export type DealbreakerFields = {
   payUsdMonth: number | null;
   tzGapHours: number | null;
   contractType: string | null;
+  /** Composite location signals (added after the binary Ethiopia gate). */
+  locationScope?: LocationScope | null;
+  offersRelocation?: boolean | null;
+  workMode?: string | null;
+  locationCountry?: string | null;
 };
 
 export type FitInput = DealbreakerFields & {
@@ -79,11 +85,18 @@ export function evaluateDealbreakers(
   const dealbreakers: string[] = [];
   const unknowns: string[] = [];
 
-  if (prefs.requireHiresEthiopia) {
-    if (job.hiresEthiopia === false) {
-      dealbreakers.push("Does not hire in Ethiopia");
-    } else if (job.hiresEthiopia === null) {
-      unknowns.push("Ethiopia hiring not stated");
+  if (prefs.enforceLocationEligibility) {
+    const location = {
+      locationScope: job.locationScope ?? null,
+      workMode: job.workMode ?? null,
+      offersRelocation: job.offersRelocation ?? null,
+      locationCountry: job.locationCountry ?? null,
+    };
+    const eligible = isLocationEligible(location);
+    if (eligible === false) {
+      dealbreakers.push(eligibilityReason(location));
+    } else if (eligible === null) {
+      unknowns.push("Location eligibility not stated");
     }
   }
 

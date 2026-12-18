@@ -10,7 +10,8 @@ export const CONTRACT_TYPES = [
 export type ContractType = (typeof CONTRACT_TYPES)[number];
 
 export type DealbreakerSettings = {
-  requireHiresEthiopia: boolean;
+  /** Enforce the composite location-eligibility matrix (was `requireHiresEthiopia`). */
+  enforceLocationEligibility: boolean;
   minPayUsdMonth: number | null;
   maxTzGapHours: number | null;
   contractTypes: ContractType[];
@@ -24,7 +25,7 @@ export type HuntSettings = {
 export const DEFAULT_HUNT_SETTINGS: HuntSettings = {
   weeklyGoal: 10,
   dealbreakers: {
-    requireHiresEthiopia: false,
+    enforceLocationEligibility: false,
     minPayUsdMonth: null,
     maxTzGapHours: null,
     contractTypes: [],
@@ -54,13 +55,21 @@ export function parseHuntSettings(value: unknown): HuntSettings {
   const minPay = asNumber(raw.minPayUsdMonth);
   const maxTz = asNumber(raw.maxTzGapHours);
 
+  // New key wins; legacy `requireHiresEthiopia` is accepted as an alias.
+  const enforceLocationEligibility =
+    typeof raw.enforceLocationEligibility === "boolean"
+      ? raw.enforceLocationEligibility
+      : typeof raw.requireHiresEthiopia === "boolean"
+        ? raw.requireHiresEthiopia
+        : DEFAULT_HUNT_SETTINGS.dealbreakers.enforceLocationEligibility;
+
   return {
     weeklyGoal:
       goal !== null && Number.isFinite(goal)
         ? Math.max(1, Math.min(100, Math.round(goal)))
         : DEFAULT_HUNT_SETTINGS.weeklyGoal,
     dealbreakers: {
-      requireHiresEthiopia: raw.requireHiresEthiopia === true,
+      enforceLocationEligibility,
       minPayUsdMonth: minPay !== null && minPay > 0 ? Math.round(minPay) : null,
       maxTzGapHours: maxTz !== null && maxTz >= 0 ? Math.min(12, Math.round(maxTz)) : null,
       contractTypes: [...new Set(contractTypes)],

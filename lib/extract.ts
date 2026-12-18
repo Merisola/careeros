@@ -2,6 +2,7 @@ import { z } from "zod";
 import { addisParts, isDeadlineExpired } from "./dates";
 import { cleanPageText, decodeHtmlEntities, descriptionSection, htmlToText } from "./html";
 import { normalizeContractType } from "./fit";
+import type { LocationScope } from "./eligibility";
 import type { ContractType } from "./settings";
 
 export type ClipperPayload = {
@@ -23,6 +24,8 @@ export type InferredFields = {
   deadline: boolean;
   tzGapHours: boolean;
   hiresEthiopia: boolean;
+  locationScope: boolean;
+  offersRelocation: boolean;
 };
 
 export type ExtractionMeta = {
@@ -54,6 +57,9 @@ export type ExtractionResult = {
   hiresEthiopia: boolean | null;
   contractType: ContractType | null;
   location: string;
+  locationCountry: string;
+  locationScope: LocationScope;
+  offersRelocation: boolean | null;
   seniority: string;
   needsReview: boolean;
   /** True when the page looks like a search-results/listing page. */
@@ -75,6 +81,9 @@ type JsonLdJob = {
   workMode: string | null;
   hiresEthiopia: boolean | null;
   location: string | null;
+  locationCountry: string | null;
+  locationScope: LocationScope | null;
+  offersRelocation: boolean | null;
   deadline: Date | null;
 };
 
@@ -240,6 +249,23 @@ function inferHiresEthiopia(job: Record<string, unknown>): boolean | null {
   return null;
 }
 
+/** Structured JSON-LD scope; returns null so the pipeline can fall back to text. */
+function inferJsonLdLocationScope(job: Record<string, unknown>): LocationScope | null {
+  const requirements = applicantCountries(job);
+  if (requirements.some(isEthiopia)) return "ethiopia";
+  if (requirements.some(isWorldwide)) return "global";
+
+  const explicitCountries = requirements.filter((v) => !isRemoteOnly(v));
+  if (explicitCountries.length > 0) return "restricted_other";
+
+  const { countries } = locationInfo(job);
+  if (countries.some(isEthiopia)) return "ethiopia";
+
+  const description = typeof job.description === "string" ? cleanPageText(htmlToText(job.description)) : "";
+  const fromText = description ? inferLocationScope(description) : "unknown";
+  return fromText === "unknown" ? null : fromText;
+}
+
 const UNIT_LABELS: Record<string, string> = {
   hour: "hour",
   day: "day",
@@ -344,6 +370,7 @@ function extractJsonLd(payload: ClipperPayload): {
 
   const descriptionHtml = typeof posting.description === "string" ? posting.description : "";
   const description = descriptionHtml ? cleanPageText(htmlToText(descriptionHtml), 30_000) : null;
+  const scopeText = description || "";
 
   return {
     found: true,
@@ -358,6 +385,10 @@ function extractJsonLd(payload: ClipperPayload): {
       workMode,
       hiresEthiopia: inferHiresEthiopia(posting),
       location: locations[0] ?? countries[0] ?? null,
+      locationCountry:
+        countries[0] ?? (inferLocationCountry(scopeText, locations[0] ?? "") || null),
+      locationScope: inferJsonLdLocationScope(posting),
+      offersRelocation: inferOffersRelocation(scopeText),
       deadline:
         deadline && Number.isFinite(deadline.getTime()) && deadline.getFullYear() > 2000
           ? deadline
@@ -391,6 +422,9 @@ export const llmExtractionSchema = z
     hiresEthiopia: z.boolean().nullable(),
     contractType: z.enum(LLM_CONTRACT_TYPES).nullable(),
     location: z.string().max(200).optional().nullable(),
+    locationCountry: z.string().max(80).optional().nullable(),
+    locationScope: z.enum(["ethiopia", "global", "restricted_other", "unknown"]).nullable(),
+    offersRelocation: z.boolean().nullable(),
     seniorityLevel: z.string().max(80).optional().nullable(),
     deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     confidence: z.number().min(0).max(1),
@@ -425,6 +459,9 @@ Fields:
 - hiresEthiopia: true only when the page explicitly says it hires in Ethiopia or is remote worldwide; false only when it explicitly restricts hiring to another country; otherwise null.
 - contractType: one of ${LLM_CONTRACT_TYPES.join(", ")}, only when stated.
 - location: the duty station or office location (city and/or country) only when stated; otherwise null.
+- locationCountry: the single country or region the role is restricted to (e.g. "United States", "UK", "Europe") only when the role is locked to one; otherwise null.
+- locationScope: "ethiopia" when it hires in Ethiopia; "global" when it is worldwide/anywhere remote or open across Africa/EMEA; "restricted_other" when it restricts hiring to another country or region; "unknown" when no location eligibility is stated.
+- offersRelocation: true only when it offers visa sponsorship or relocation assistance; false only when it explicitly says no sponsorship/relocation; otherwise null.
 - seniorityLevel: the required seniority or experience, e.g. "Junior", "Mid-level", "Senior", "Lead", "5+ years experience"; null when not stated or clearly implied.
 - deadline: YYYY-MM-DD only when the page explicitly gives an application deadline.
 - confidence: 0 to 1 for the title/company extraction.`;
@@ -1076,6 +1113,105 @@ export function inferHiresEthiopiaFromText(text: string): boolean | null {
   return null;
 }
 
+const AFRICA_EMEA_MENTION = /\b(?:emea|africa|african|middle\s+east|mena)\b/i;
+
+/**
+ * Deterministic locationScope hint. Order matters:
+ * 1. explicit Ethiopia mention → ethiopia
+ * 2. jurisdiction-locked phrase → restricted_other
+ * 3. worldwide/anywhere or Africa/EMEA-wide remote → global
+ * 4. otherwise unknown
+ */
+export function inferLocationScope(text: string): LocationScope {
+  if (!text) return "unknown";
+  if (ETHIOPIA_MENTION.test(text)) return "ethiopia";
+  if (JURISDICTION_LOCK_PATTERNS.some((pattern) => pattern.test(text))) return "restricted_other";
+  if (WORLDWIDE_MENTION.test(text)) return "global";
+  if (AFRICA_EMEA_MENTION.test(text)) return "global";
+  return "unknown";
+}
+
+const RELOCATION_NEGATIVE_PATTERNS: RegExp[] = [
+  /\bno\s+visa\s+sponsorship\b/i,
+  /\bno\s+sponsorship\b/i,
+  /\bno\s+relocation\b/i,
+  /\b(?:unable|cannot|can't|not\s+able)\s+to\s+(?:sponsor|relocate)\b/i,
+  /\b(?:does|do)\s+not\s+(?:sponsor|offer\s+sponsorship|provide\s+sponsorship|offer\s+relocation|provide\s+relocation|support\s+relocation)\b/i,
+  /\bwill\s+not\s+(?:sponsor|offer\s+relocation|provide\s+relocation|support\s+relocation)\b/i,
+  /\bwithout\s+(?:visa\s+)?sponsorship\b/i,
+  /\bnot\s+(?:offering|providing|sponsoring)\s+(?:visa\s+)?sponsorship\b/i,
+];
+
+const RELOCATION_POSITIVE_PATTERNS: RegExp[] = [
+  /\bvisa\s+sponsorship\b/i,
+  /\bsponsorship\s+(?:available|provided|offered|possible|supported)\b/i,
+  /\brelocation\s+(?:assistance|support|package|provided|available|offered|help|allowance|bonus)\b/i,
+  /\b(?:we\s+)?(?:will\s+)?(?:relocate|cover\s+relocation|pay\s+for\s+relocation|help\s+with\s+relocation)\b/i,
+  /\brelocate\s+the\s+(?:right\s+)?candidate\b/i,
+  /\b(?:happy|willing)\s+to\s+(?:relocate|sponsor)\b/i,
+  /\b(?:provide|offer|support)\s+(?:relocation|visa\s+sponsorship|sponsorship)\b/i,
+];
+
+/**
+ * Deterministic offersRelocation hint. Explicit negatives win, then positives,
+ * then silence → null. Three-state on purpose: a locked region with an unknown
+ * relocation stance is still a dealbreaker (see the eligibility matrix).
+ */
+export function inferOffersRelocation(text: string): boolean | null {
+  if (!text) return null;
+  if (RELOCATION_NEGATIVE_PATTERNS.some((pattern) => pattern.test(text))) return false;
+  if (RELOCATION_POSITIVE_PATTERNS.some((pattern) => pattern.test(text))) return true;
+  return null;
+}
+
+/** Best-effort country/region for display; never used to decide eligibility. */
+export function inferLocationCountry(text: string, location = ""): string {
+  const haystack = `${location}\n${text}`;
+  if (/\bUS\b/.test(haystack) || /\bUSA\b/.test(haystack)) return "United States";
+  if (/\bUK\b/.test(haystack)) return "United Kingdom";
+  if (/\bUAE\b/.test(haystack)) return "United Arab Emirates";
+  if (/\bEU\b/.test(haystack)) return "Europe";
+  const names: Array<[RegExp, string]> = [
+    [/\bunited\s+states\b/i, "United States"],
+    [/\bunited\s+kingdom\b/i, "United Kingdom"],
+    [/\bgermany\b/i, "Germany"],
+    [/\bcanada\b/i, "Canada"],
+    [/\baustralia\b/i, "Australia"],
+    [/\bnew\s+zealand\b/i, "New Zealand"],
+    [/\bireland\b/i, "Ireland"],
+    [/\bsouth\s+africa\b/i, "South Africa"],
+    [/\bnigeria\b/i, "Nigeria"],
+    [/\bkenya\b/i, "Kenya"],
+    [/\bindia\b/i, "India"],
+    [/\bsingapore\b/i, "Singapore"],
+    [/\bethiopia\b/i, "Ethiopia"],
+    [/\bnetherlands\b/i, "Netherlands"],
+    [/\bfrance\b/i, "France"],
+    [/\bspain\b/i, "Spain"],
+    [/\bsweden\b/i, "Sweden"],
+    [/\bnorway\b/i, "Norway"],
+    [/\bdenmark\b/i, "Denmark"],
+    [/\bfinland\b/i, "Finland"],
+    [/\bswitzerland\b/i, "Switzerland"],
+    [/\bpoland\b/i, "Poland"],
+    [/\bportugal\b/i, "Portugal"],
+    [/\bitaly\b/i, "Italy"],
+    [/\bbrazil\b/i, "Brazil"],
+    [/\bmexico\b/i, "Mexico"],
+    [/\bjapan\b/i, "Japan"],
+    [/\bsouth\s+korea\b/i, "South Korea"],
+    [/\bdubai\b/i, "United Arab Emirates"],
+  ];
+  for (const [pattern, name] of names) if (pattern.test(haystack)) return name;
+  const lower = haystack.toLowerCase();
+  if (/\beurope\b/.test(lower)) return "Europe";
+  if (/\bemea\b/.test(lower)) return "EMEA";
+  if (/\blatam\b|\blatin\s+america\b/.test(lower)) return "Latin America";
+  if (/\bmena\b|\bmiddle\s+east\b/.test(lower)) return "Middle East";
+  if (/\bapac\b|\basia[- ]pacific\b/.test(lower)) return "APAC";
+  return "";
+}
+
 export type ExtractDeps = {
   /** Pass null to disable the LLM, or a function to inject a fake in tests. */
   llm?: LlmExtractor | null;
@@ -1127,6 +1263,8 @@ export async function extractJob(
     deadline: false,
     tzGapHours: false,
     hiresEthiopia: false,
+    locationScope: false,
+    offersRelocation: false,
   };
 
   const rawTitle =
@@ -1279,6 +1417,38 @@ export async function extractJob(
     }
   }
 
+  // Composite location eligibility: JSON-LD → LLM → deterministic. A
+  // deterministic "restricted_other" verdict is a potential auto-reject, so it
+  // forces review just like a negative Ethiopia hint does.
+  let locationScope = jsonLd.job?.locationScope ?? llmResult?.locationScope ?? null;
+  if (locationScope == null) {
+    const guessed = inferLocationScope(`${finalJdText}\n${text}`.trim());
+    locationScope = guessed;
+    inferred.locationScope = true;
+    if (guessed === "restricted_other") {
+      needsReview = true;
+      warnings.push("Restricted to another country/region inferred from the description — verify it.");
+    }
+  }
+  let offersRelocation = jsonLd.job?.offersRelocation ?? llmResult?.offersRelocation ?? null;
+  if (offersRelocation == null) {
+    const guessed = inferOffersRelocation(`${finalJdText}\n${text}`.trim());
+    if (guessed !== null) {
+      offersRelocation = guessed;
+      inferred.offersRelocation = true;
+      warnings.push(
+        guessed
+          ? "Relocation/visa sponsorship offered inferred from the description — verify it."
+          : "No relocation/visa sponsorship inferred from the description — verify it.",
+      );
+    }
+  }
+  const locationCountry =
+    (llmResult?.locationCountry ?? "").trim() ||
+    jsonLd.job?.locationCountry ||
+    inferLocationCountry(`${finalJdText}\n${text}`.trim(), location) ||
+    "";
+
   const expired = isDeadlineExpired(deadline, now);
   if (expired && deadline) {
     needsReview = true;
@@ -1316,6 +1486,9 @@ export async function extractJob(
     hiresEthiopia,
     contractType,
     location: location.slice(0, 200),
+    locationCountry: locationCountry.slice(0, 80),
+    locationScope,
+    offersRelocation,
     seniority: seniority.slice(0, 80),
     needsReview,
     listing: listing.listing,

@@ -191,7 +191,7 @@ export const MCP_TOOLS = [
   {
     name: "update_job_details",
     description:
-      "Edit a saved job's fields (title, company, url, notes, contact, salary, workMode, deadline, pay, tz gap, hiresEthiopia, contractType, needsReview) and application tracking fields.",
+      "Edit a saved job's fields (title, company, url, notes, contact, salary, workMode, deadline, pay, tz gap, hiresEthiopia, contractType, locationCountry, locationScope, offersRelocation, needsReview) and application tracking fields.",
     inputSchema: {
       type: "object",
       properties: {
@@ -208,6 +208,9 @@ export const MCP_TOOLS = [
         tzGapHours: { type: "number" },
         hiresEthiopia: { type: "boolean" },
         contractType: str("Full-time | Part-time | Contract | Temporary | Internship | Freelance"),
+        locationCountry: str("Locked country/region, e.g. United States"),
+        locationScope: { type: "string", enum: ["ethiopia", "global", "restricted_other", "unknown"] },
+        offersRelocation: { type: "boolean" },
         needsReview: { type: "boolean" },
         appliedAt: str("ISO date or null"),
         applicationUrl: str("Where the application was submitted"),
@@ -254,7 +257,7 @@ export const MCP_TOOLS = [
   {
     name: "save_hunt_settings",
     description:
-      "Update hunt settings: weekly_goal and dealbreakers (requireHiresEthiopia, minPayUsdMonth, maxTzGapHours, contractTypes).",
+      "Update hunt settings: weekly_goal and dealbreakers (enforceLocationEligibility, minPayUsdMonth, maxTzGapHours, contractTypes). The legacy requireHiresEthiopia key is still accepted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -262,6 +265,7 @@ export const MCP_TOOLS = [
         dealbreakers: {
           type: "object",
           properties: {
+            enforceLocationEligibility: { type: "boolean" },
             requireHiresEthiopia: { type: "boolean" },
             minPayUsdMonth: { type: "number" },
             maxTzGapHours: { type: "number" },
@@ -417,6 +421,9 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         tzGapHours: extracted?.extraction.tzGapHours ?? null,
         hiresEthiopia: extracted?.extraction.hiresEthiopia ?? null,
         contractType: extracted?.extraction.contractType ?? null,
+        locationCountry: extracted?.extraction.locationCountry ?? "",
+        locationScope: extracted?.extraction.locationScope ?? null,
+        offersRelocation: extracted?.extraction.offersRelocation ?? null,
         needsReview: extracted?.extraction.needsReview ?? false,
         source: extracted?.extraction.source ?? "",
         extraction: extracted?.extraction.extraction,
@@ -654,6 +661,10 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         hiresEthiopia: job.hiresEthiopia,
         contractType: job.contractType,
         contact: job.contact,
+        location: job.location,
+        locationCountry: job.locationCountry,
+        locationScope: job.locationScope,
+        offersRelocation: job.offersRelocation,
         deadline: job.deadline?.toISOString() ?? null,
         notes: job.notes,
         latestKitVersion: job.kits[0]?.version ?? null,
@@ -755,6 +766,9 @@ export async function callTool(name: string, a: any): Promise<unknown> {
         hiresEthiopia: extraction.hiresEthiopia,
         contractType: extraction.contractType,
         location: extraction.location,
+        locationCountry: extraction.locationCountry,
+        locationScope: extraction.locationScope,
+        offersRelocation: extraction.offersRelocation,
         seniority: extraction.seniority,
         needsReview: extraction.needsReview,
         source: extraction.source,
@@ -786,11 +800,27 @@ export async function callTool(name: string, a: any): Promise<unknown> {
 
       const data: Record<string, unknown> = {};
 
-      for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url"] as const) {
+      for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url", "locationCountry"] as const) {
         if (a[field] !== undefined) {
           if (typeof a[field] !== "string") throw new Error(`${field} must be a string`);
           data[field] = (a[field] as string).trim();
         }
+      }
+
+      if (a.locationScope !== undefined) {
+        if (a.locationScope === null) data.locationScope = null;
+        else if (["ethiopia", "global", "restricted_other", "unknown"].includes(a.locationScope)) {
+          data.locationScope = a.locationScope;
+        } else {
+          throw new Error("locationScope must be ethiopia | global | restricted_other | unknown | null");
+        }
+      }
+
+      if (a.offersRelocation !== undefined) {
+        if (a.offersRelocation !== null && typeof a.offersRelocation !== "boolean") {
+          throw new Error("offersRelocation must be a boolean or null");
+        }
+        data.offersRelocation = a.offersRelocation;
       }
 
       if (a.needsReview !== undefined) {

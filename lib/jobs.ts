@@ -25,6 +25,9 @@ export type CreateJobInput = {
   hiresEthiopia?: boolean | null;
   contractType?: string | null;
   location?: string;
+  locationCountry?: string;
+  locationScope?: string | null;
+  offersRelocation?: boolean | null;
   seniority?: string;
   notes?: string;
   needsReview?: boolean;
@@ -202,6 +205,9 @@ async function mergeIntoExisting(
       hiresEthiopia: existing.hiresEthiopia ?? input.hiresEthiopia ?? null,
       contractType: existing.contractType ?? input.contractType ?? null,
       location: existing.location || input.location || "",
+      locationCountry: existing.locationCountry || input.locationCountry || "",
+      locationScope: existing.locationScope ?? input.locationScope ?? null,
+      offersRelocation: existing.offersRelocation ?? input.offersRelocation ?? null,
       seniority: existing.seniority || input.seniority || "",
       notes: existing.notes || input.notes || "",
       needsReview:
@@ -259,6 +265,9 @@ export async function createJobDetailed(input: CreateJobInput): Promise<CreateJo
     hiresEthiopia: input.hiresEthiopia ?? null,
     contractType: input.contractType ?? null,
     location: input.location?.trim() || "",
+    locationCountry: input.locationCountry?.trim() || "",
+    locationScope: input.locationScope ?? null,
+    offersRelocation: input.offersRelocation ?? null,
     seniority: input.seniority?.trim() || "",
     notes: input.notes?.trim() || "",
     needsReview: !!input.needsReview || decision.archive,

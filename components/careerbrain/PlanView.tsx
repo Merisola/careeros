@@ -89,7 +89,7 @@ export default function PlanView({
   const done = PLAN_ITEMS.filter((item) => checks[item.id]).length;
   const rules = profile.settings.dealbreakers;
   const activeRules = [
-    rules.requireHiresEthiopia ? "Hires in Ethiopia" : null,
+    rules.enforceLocationEligibility ? "Location eligibility enforced" : null,
     rules.minPayUsdMonth !== null ? `≥ $${rules.minPayUsdMonth.toLocaleString("en-US")}/mo` : null,
     rules.maxTzGapHours !== null ? `≤ ${rules.maxTzGapHours}h timezone gap` : null,
     rules.contractTypes.length > 0 ? rules.contractTypes.join(", ") : null,

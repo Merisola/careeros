@@ -62,7 +62,7 @@ export default function SettingsView({
   const rules = profile.settings.dealbreakers;
 
   const [weeklyGoal, setWeeklyGoal] = useState(String(profile.settings.weeklyGoal));
-  const [requireEthiopia, setRequireEthiopia] = useState(rules.requireHiresEthiopia);
+  const [enforceLocation, setEnforceLocation] = useState(rules.enforceLocationEligibility);
   const [minPay, setMinPay] = useState(rules.minPayUsdMonth === null ? "" : String(rules.minPayUsdMonth));
   const [maxTz, setMaxTz] = useState(rules.maxTzGapHours === null ? "" : String(rules.maxTzGapHours));
   const [contracts, setContracts] = useState<string[]>(rules.contractTypes);
@@ -111,7 +111,7 @@ export default function SettingsView({
       const result = await saveHuntSettings({
         weeklyGoal: goal,
         dealbreakers: {
-          requireHiresEthiopia: requireEthiopia,
+          enforceLocationEligibility: enforceLocation,
           minPayUsdMonth: pay,
           maxTzGapHours: tz,
           contractTypes: contracts,
@@ -254,10 +254,10 @@ export default function SettingsView({
 
           <div className="mt-4">
             <Toggle
-              checked={requireEthiopia}
-              onChange={setRequireEthiopia}
-              label="Require explicit Ethiopia eligibility"
-              description="Jobs that explicitly exclude Ethiopia are blocked. Jobs that do not say are shown as unknown."
+              checked={enforceLocation}
+              onChange={setEnforceLocation}
+              label="Enforce location eligibility"
+              description="Roles locked to another country/region are blocked unless relocation is offered. Unknowns are shown, never blocked."
             />
           </div>
 

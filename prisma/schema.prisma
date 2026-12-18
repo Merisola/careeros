@@ -63,6 +63,9 @@ model Job {
   hiresEthiopia  Boolean?
   contractType   String?
   location       String    @default("")
+  locationCountry String   @default("")
+  locationScope   String?
+  offersRelocation Boolean?
   seniority      String    @default("")
   notes          String    @default("")
   needsReview    Boolean   @default(false)

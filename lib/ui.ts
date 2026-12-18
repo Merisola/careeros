@@ -1,6 +1,7 @@
 import type { ApiToken, Job, Kit, Profile } from "@prisma/client";
 import { addisDaysBetween, isDeadlineExpired } from "./dates";
 import { evaluateFit } from "./fit";
+import { LOCATION_SCOPES, type LocationScope } from "./eligibility";
 import { parseHuntSettings } from "./settings";
 import { classifyJobSkills, parseSkillProfile } from "./skills";
 import { resolveJobSites } from "./sites";
@@ -21,6 +22,9 @@ import type {
 } from "./types";
 
 const asString = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
+
+const normalizeLocationScope = (v: string | null | undefined): LocationScope | null =>
+  v && (LOCATION_SCOPES as readonly string[]).includes(v) ? (v as LocationScope) : null;
 const asStringArray = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
 
@@ -519,6 +523,10 @@ export function toJobUI(
       payUsdMonth: job.payUsdMonth,
       tzGapHours: job.tzGapHours,
       contractType: job.contractType,
+      locationScope: normalizeLocationScope(job.locationScope),
+      offersRelocation: job.offersRelocation,
+      workMode: job.workMode,
+      locationCountry: job.locationCountry,
     },
     profile.settings.dealbreakers,
   );
@@ -572,6 +580,9 @@ export function toJobUI(
     hiresEthiopia: job.hiresEthiopia,
     contractType: job.contractType,
     location: job.location,
+    locationCountry: job.locationCountry,
+    locationScope: normalizeLocationScope(job.locationScope),
+    offersRelocation: job.offersRelocation,
     seniority: job.seniority,
     notes: job.notes,
     needsReview: job.needsReview,

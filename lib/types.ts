@@ -1,4 +1,5 @@
 import type { HuntSettings } from "./settings";
+import type { LocationScope } from "./eligibility";
 
 export type PortfolioLink = {
   id: string;
@@ -309,6 +310,9 @@ export type JobUI = {
   hiresEthiopia: boolean | null;
   contractType: string | null;
   location: string;
+  locationCountry: string;
+  locationScope: LocationScope | null;
+  offersRelocation: boolean | null;
   seniority: string;
   notes: string;
   needsReview: boolean;

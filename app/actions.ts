@@ -197,6 +197,9 @@ export async function ingestCapturedTab(input: {
     tzGapHours: extraction.tzGapHours,
     hiresEthiopia: extraction.hiresEthiopia,
     contractType: extraction.contractType,
+    locationCountry: extraction.locationCountry,
+    locationScope: extraction.locationScope,
+    offersRelocation: extraction.offersRelocation,
     needsReview: extraction.needsReview,
     source: extraction.source,
     extraction: extraction.extraction,
@@ -242,6 +245,9 @@ export async function updateJobDetails(
     tzGapHours?: number | null;
     hiresEthiopia?: boolean | null;
     contractType?: string | null;
+    locationCountry?: string;
+    locationScope?: string | null;
+    offersRelocation?: boolean | null;
     notes?: string;
     needsReview?: boolean;
     salary?: string;
@@ -261,6 +267,7 @@ export async function updateJobDetails(
     "notes",
     "salary",
     "workMode",
+    "locationCountry",
     "applicationUrl",
     "applicationReference",
     "applicationMethod",
@@ -291,6 +298,8 @@ export async function updateJobDetails(
   }
   if (patch.hiresEthiopia !== undefined) data.hiresEthiopia = patch.hiresEthiopia;
   if (patch.contractType !== undefined) data.contractType = patch.contractType;
+  if (patch.locationScope !== undefined) data.locationScope = patch.locationScope;
+  if (patch.offersRelocation !== undefined) data.offersRelocation = patch.offersRelocation;
   if (patch.deadline !== undefined) {
     if (patch.deadline === null || patch.deadline === "") data.deadline = null;
     else {

@@ -7,6 +7,9 @@ import {
   extractJob,
   inferDeadline,
   inferHiresEthiopiaFromText,
+  inferLocationCountry,
+  inferLocationScope,
+  inferOffersRelocation,
   inferTzGapHours,
   isGenericCompany,
   parseLlmExtraction,
@@ -14,6 +17,7 @@ import {
   type ClipperPayload,
   type LlmExtraction,
 } from "./extract";
+import type { LocationScope } from "./eligibility";
 import type { ContractType } from "./settings";
 
 type Fixture = {
@@ -28,6 +32,8 @@ type Fixture = {
     payUsdMonth: number | null;
     hiresEthiopia: boolean | null;
     contractType: ContractType | null;
+    locationScope?: LocationScope;
+    offersRelocation?: boolean | null;
   };
 };
 
@@ -78,6 +84,13 @@ describe("real clipper fixtures", () => {
       expect(result.payUsdMonth).toBe(fixture.expected.payUsdMonth);
       expect(result.hiresEthiopia).toBe(fixture.expected.hiresEthiopia);
       expect(result.contractType).toBe(fixture.expected.contractType);
+      // Optional assertions let fixtures be hand-filled incrementally.
+      if (fixture.expected.locationScope !== undefined) {
+        expect(result.locationScope).toBe(fixture.expected.locationScope);
+      }
+      if (fixture.expected.offersRelocation !== undefined) {
+        expect(result.offersRelocation).toBe(fixture.expected.offersRelocation);
+      }
     },
   );
 
@@ -156,6 +169,10 @@ describe("LLM stage", () => {
     tzGapHours: 3,
     hiresEthiopia: true,
     contractType: "Full-time",
+    location: null,
+    locationCountry: "United States",
+    locationScope: "restricted_other",
+    offersRelocation: true,
     deadline: "2026-12-31",
     confidence: 0.92,
   };
@@ -179,6 +196,9 @@ describe("LLM stage", () => {
     expect(result.tzGapHours).toBe(3);
     expect(result.hiresEthiopia).toBe(true);
     expect(result.contractType).toBe("Full-time");
+    expect(result.locationScope).toBe("restricted_other");
+    expect(result.offersRelocation).toBe(true);
+    expect(result.locationCountry).toBe("United States");
     expect(result.deadline?.toISOString().slice(0, 10)).toBe("2026-12-31");
   });
 
@@ -359,5 +379,64 @@ describe("deterministic capture hygiene", () => {
     expect(isGenericCompany("Jobs")).toBe(true);
     expect(isGenericCompany("Acme Corp")).toBe(false);
     expect(isGenericCompany("Lemon.io")).toBe(false);
+  });
+});
+
+describe("inferLocationScope", () => {
+  it.each([
+    ["We hire in Ethiopia.", "ethiopia"],
+    ["Open to candidates in Addis Ababa.", "ethiopia"],
+    ["Must reside in the US.", "restricted_other"],
+    ["Authorized to work in the UK.", "restricted_other"],
+    ["Work from anywhere in the world.", "global"],
+    ["Remote worldwide.", "global"],
+    ["Remote across Africa.", "global"],
+    ["Open to candidates across EMEA.", "global"],
+    ["We need someone for our team.", "unknown"],
+  ] as const)("classifies %s", (text, expected) => {
+    expect(inferLocationScope(text)).toBe(expected);
+  });
+
+  it("prefers Ethiopia over jurisdiction lock and global", () => {
+    expect(inferLocationScope("We hire in Ethiopia. US-based otherwise.")).toBe("ethiopia");
+  });
+});
+
+describe("inferOffersRelocation", () => {
+  it.each([
+    ["No visa sponsorship is available.", false],
+    ["We are unable to sponsor visas.", false],
+    ["This role does not offer relocation.", false],
+    ["No relocation support.", false],
+  ] as const)("reads explicit negatives: %s", (text, expected) => {
+    expect(inferOffersRelocation(text)).toBe(expected);
+  });
+
+  it.each([
+    ["Visa sponsorship is available.", true],
+    ["Relocation assistance provided.", true],
+    ["We will relocate the right candidate.", true],
+    ["Happy to sponsor the right candidate.", true],
+    ["Relocation package offered.", true],
+  ] as const)("reads explicit positives: %s", (text, expected) => {
+    expect(inferOffersRelocation(text)).toBe(expected);
+  });
+
+  it("stays null on silence", () => {
+    expect(inferOffersRelocation("We are a distributed team across time zones.")).toBeNull();
+    expect(inferOffersRelocation("")).toBeNull();
+  });
+});
+
+describe("inferLocationCountry", () => {
+  it("returns a canonical country or region", () => {
+    expect(inferLocationCountry("Remote — must reside in the US.")).toBe("United States");
+    expect(inferLocationCountry("Must be based in the UK.")).toBe("United Kingdom");
+    expect(inferLocationCountry("Applicants must be located in the EU.")).toBe("Europe");
+    expect(inferLocationCountry("Open to candidates across Latin America.")).toBe("Latin America");
+  });
+
+  it("returns empty when no country is named", () => {
+    expect(inferLocationCountry("Fully remote, worldwide.")).toBe("");
   });
 });

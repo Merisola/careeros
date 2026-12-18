@@ -51,7 +51,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const data: Record<string, unknown> = {};
 
-  for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url", "location", "seniority"] as const) {
+  for (const field of ["contact", "notes", "salary", "workMode", "title", "company", "url", "location", "locationCountry", "seniority"] as const) {
     if (body[field] !== undefined) {
       if (typeof body[field] !== "string") {
         return NextResponse.json({ error: `${field} must be a string` }, { status: 400 });
@@ -112,6 +112,29 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: "contractType must be string or null" }, { status: 400 });
     }
     data.contractType = body.contractType;
+  }
+
+  if (body.locationScope !== undefined) {
+    if (body.locationScope === null) {
+      data.locationScope = null;
+    } else if (
+      typeof body.locationScope === "string" &&
+      ["ethiopia", "global", "restricted_other", "unknown"].includes(body.locationScope)
+    ) {
+      data.locationScope = body.locationScope;
+    } else {
+      return NextResponse.json(
+        { error: "locationScope must be ethiopia | global | restricted_other | unknown | null" },
+        { status: 400 },
+      );
+    }
+  }
+
+  if (body.offersRelocation !== undefined) {
+    if (body.offersRelocation !== null && typeof body.offersRelocation !== "boolean") {
+      return NextResponse.json({ error: "offersRelocation must be boolean or null" }, { status: 400 });
+    }
+    data.offersRelocation = body.offersRelocation;
   }
 
   if (body.deadline !== undefined) {
